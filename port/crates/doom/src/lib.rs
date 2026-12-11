@@ -6,6 +6,13 @@
 //! music modules (see ref/HARNESS.md).
 #![forbid(unsafe_code)]
 
+pub mod m_fixed;
+pub mod m_random;
+pub mod r_angle;
+pub mod rndtable;
+pub mod tables;
+pub mod tables_slope;
+
 /// Width and height of the frame buffer, as doomgeneric's defaults.
 pub const RESX: usize = 640;
 pub const RESY: usize = 400;
