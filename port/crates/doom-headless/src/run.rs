@@ -404,7 +404,7 @@ fn list_files(out: &mut BufWriter<File>, dir: &Path, rel: &str) {
 pub fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
     let c = parse_case(case_path);
 
-    let mut out = match File::create(out_path) {
+    let out = match File::create(out_path) {
         Ok(f) => BufWriter::new(f),
         Err(_) => die("cannot write"),
     };
@@ -530,7 +530,11 @@ fn run_actions(runner: &mut Runner, g: &mut Game, ml: &mut MainLoop, actions: &[
             // G_SaveGame / G_LoadGame come with the save increment.
             a => {
                 let slot = match a {
-                    Action::Save { slot, .. } | Action::Load { slot, .. } => *slot,
+                    Action::Save { slot, desc, .. } => {
+                        eprintln!("doom-headless: save action {:?} (slot {slot}) is not implemented yet", desc);
+                        *slot
+                    }
+                    Action::Load { slot, .. } => *slot,
                     _ => 0,
                 };
                 eprintln!("doom-headless: save/load action (slot {slot}) is not implemented yet");
