@@ -102,8 +102,14 @@ mod tests {
     #[test]
     fn distances() {
         assert_eq!(aprox_distance(0, 0), 0);
-        assert_eq!(aprox_distance(3 * FRACUNIT, 4 * FRACUNIT), 7 * FRACUNIT - FRACUNIT / 2);
+        assert_eq!(
+            aprox_distance(3 * FRACUNIT, 4 * FRACUNIT),
+            7 * FRACUNIT - (3 * FRACUNIT >> 1)
+        );
         // dx+dy overflows i32 and wraps, as the C does with -fwrapv.
-        assert_eq!(aprox_distance(i32::MAX, 2), i32::MAX.wrapping_add(2).wrapping_sub(i32::MAX >> 1));
+        assert_eq!(
+            aprox_distance(i32::MAX, 2),
+            i32::MAX.wrapping_add(2).wrapping_sub(2 >> 1)
+        );
     }
 }
