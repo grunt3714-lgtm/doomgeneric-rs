@@ -9,16 +9,18 @@
 //! Exit code 3 means "this mode is not implemented yet".
 #![forbid(unsafe_code)]
 
+mod run;
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+pub(crate) const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// The harness's `fnv_bytes`: FNV-1a over raw bytes.
-fn fnv_bytes(data: &[u8]) -> u64 {
+pub(crate) fn fnv_bytes(data: &[u8]) -> u64 {
     let mut h = FNV_OFFSET;
     for &b in data {
         h ^= u64::from(b);
@@ -28,20 +30,20 @@ fn fnv_bytes(data: &[u8]) -> u64 {
 }
 
 /// The harness's `die`: a message on stderr and exit code 2.
-fn die(msg: &str) -> ! {
+pub(crate) fn die(msg: &str) -> ! {
     eprintln!("doom-headless: {msg}");
     std::process::exit(2);
 }
 
 /// The next token of a line, strtok-style with " " as the only delimiter:
 /// runs of spaces are skipped, tokens are runs of non-space bytes.
-struct Tokens<'a> {
+pub(crate) struct Tokens<'a> {
     line: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Tokens<'a> {
-    fn next(&mut self) -> Option<&'a [u8]> {
+    pub(crate) fn next(&mut self) -> Option<&'a [u8]> {
         while self.pos < self.line.len() && self.line[self.pos] == b' ' {
             self.pos += 1;
         }
@@ -58,7 +60,7 @@ impl<'a> Tokens<'a> {
 
 /// The C `strtoll` (base 0): optional sign, decimal / octal / hex digits,
 /// saturating on overflow, trailing junk ignored.
-fn strtoll(t: &[u8]) -> i64 {
+pub(crate) fn strtoll(t: &[u8]) -> i64 {
     let mut i = 0;
     while i < t.len()
         && matches!(t[i], b'\t' | b'\n' | 0x0b | b'\x0c' | b'\r' | b' ')
@@ -111,13 +113,13 @@ fn strtoll(t: &[u8]) -> i64 {
 }
 
 /// The C `atoi`, for index values (the harness relies on ints).
-fn atoi(t: &[u8]) -> i32 {
+pub(crate) fn atoi(t: &[u8]) -> i32 {
     strtoll(t) as i32
 }
 
 /// The bytes of a case file after `read_line`: lines without the trailing
 /// newline / carriage return.
-fn read_lines(path: &str) -> Vec<Vec<u8>> {
+pub(crate) fn read_lines(path: &str) -> Vec<Vec<u8>> {
     let data = match std::fs::read(path) {
         Ok(d) => d,
         Err(_) => die("cannot open case"),
@@ -146,7 +148,7 @@ fn read_lines(path: &str) -> Vec<Vec<u8>> {
 
 /// The `iwad_path` of the harness: `$DOOM_IWAD_DIR` (default /opt/freedoom)
 /// joined with the name; names with a slash, "." or ".." are rejected.
-fn iwad_path(name: &[u8]) -> PathBuf {
+pub(crate) fn iwad_path(name: &[u8]) -> PathBuf {
     if name.contains(&b'/') || name == b".." || name == b"." {
         die("bad iwad name");
     }
@@ -305,8 +307,11 @@ fn main() -> ExitCode {
     }
     match args.get(1).map(String::as_str).unwrap_or("") {
         "run" => {
-            eprintln!("doom-headless: mode run is not implemented yet");
-            ExitCode::from(3)
+            if args.len() != 5 {
+                eprintln!("usage: doom-headless run CASE OUT WORKDIR");
+                return ExitCode::from(2);
+            }
+            run::run_mode(&args[2], &args[3], &args[4])
         }
         _ => {
             eprintln!(

@@ -1,0 +1,8 @@
+[package]
+name = "doomrs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Doom engine (doomgeneric) rewritten in safe Rust."
+
+[dependencies]

@@ -11,4 +11,9 @@ name = "doom-headless"
 version = "0.1.0"
 dependencies = [
  "doom",
+ "doomrs",
 ]
+
+[[package]]
+name = "doomrs"
+version = "0.1.0"
