@@ -71,7 +71,7 @@ parity:
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
 
 environment:
-  image: "IMAGE_PLACEHOLDER"
+  image: "ghcr.io/kolt-mcb/doomgeneric-rs-env@sha256:c94f614c7b39fcb0a5196e308c5635f677f1b2b3e7bab1ff32ebd13f90f5b809"
   description: "Debian bookworm with Rust 1.100.1, gcc, make, python3; Freedoom 0.13.0 IWADs in /opt/freedoom; the C reference prebuilt in /opt/doomref (docker/Dockerfile)."
 
 checks:
@@ -273,7 +273,7 @@ tasks:
       group: "speed"
       checks: [speed]
       blocked_by: [port-play-video, port-play-sound]
-      statement: "Run python3 scripts/checks/speed.py in the image: it prints port_time_ratio = median port time / median C time on fixed demo and gameplay runs (1000 if the traces differ). It must be <= 1.0. Optimise crates/doom without unsafe code and without changing any trace."
+      statement: "Run python3 scripts/checks/speed.py in the image. It prints TAP: test 1 needs the port's traces to match the C reference on fixed demo and gameplay runs, test 2 needs port_time_ratio = median port time / median C time on those runs, same machine, to be <= 1.0 (no margin). Optimise crates/doom without unsafe code and without changing any trace."
     - id: playable-app
       title: "A playable app for the Rust port (app/)"
       kind: implement

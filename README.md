@@ -23,7 +23,7 @@ checks that compare the port with the original on freshly generated inputs.
 
 ## Running a comparison locally
 
-    docker run --rm -v "$PWD":/work -w /work <image from swarm.yaml> sh -c '
+    docker run --rm -v "$PWD":/work -w /work ghcr.io/kolt-mcb/doomgeneric-rs-env@sha256:c94f614c7b39fcb0a5196e308c5635f677f1b2b3e7bab1ff32ebd13f90f5b809 sh -c '
       SWARM_SEED=123 SWARM_OUT=c python3 scripts/swarm/gen.py play &&
       SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref state &&
       SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port state &&
