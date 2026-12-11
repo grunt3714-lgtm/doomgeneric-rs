@@ -140,8 +140,7 @@ impl Wad {
     /// `W_AddFile`. `Ok(false)` when the file cannot be opened (the
     /// original returns NULL), `Err` for its `I_Error`s.
     pub fn add_file(&mut self, path: &[u8]) -> Result<bool, WadError> {
-        use std::os::unix::ffi::OsStrExt;
-        let data = match std::fs::read(std::ffi::OsStr::from_bytes(path)) {
+        let data = match std::fs::read(String::from_utf8_lossy(path).into_owned()) {
             Ok(d) => d,
             Err(_) => return Ok(false),
         };

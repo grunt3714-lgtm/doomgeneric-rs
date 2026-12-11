@@ -12,7 +12,7 @@
 //! structure of the C harness (keys, actions, record) where it is cheap.
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use doomrs::display::Video;
@@ -21,7 +21,7 @@ use doomrs::mainloop::{Hooks, MainLoop};
 use doomrs::wad::Wad;
 use doomrs::world::{GameMode, ThinkerKind, NUMAMMO, NUMCARDS, NUMPOWERS, NUMWEAPONS};
 
-use crate::{Tokens, atoi, die, fnv_bytes, iwad_path, read_lines, strtoll};
+use crate::{Tokens, atoi, die, fnv_bytes, read_lines, strtoll};
 
 const SCREENW: usize = 320;
 const SCREENH: usize = 200;
@@ -43,7 +43,7 @@ enum Action {
 
 /// A parsed case file.
 struct Case {
-    iwad: PathBuf,
+    iwad: Vec<u8>,
     args: Vec<Vec<u8>>,
     frames: i64,
     keys: Vec<KeyEvent>,
@@ -64,7 +64,7 @@ fn rest_of_line(t: &mut Tokens<'_>) -> Option<Vec<u8>> {
 
 fn parse_case(path: &str) -> Case {
     let mut c = Case {
-        iwad: PathBuf::new(),
+        iwad: Vec::new(),
         args: Vec::new(),
         frames: 0,
         keys: Vec::new(),
@@ -80,7 +80,7 @@ fn parse_case(path: &str) -> Case {
             let Some(name) = t.next() else {
                 die("iwad needs a name");
             };
-            c.iwad = iwad_path(name);
+            c.iwad = iwad_bytes(name);
         } else if tok == b"arg" {
             let Some(a) = rest_of_line(&mut t) else {
                 die("arg needs a value");
@@ -131,7 +131,7 @@ fn parse_case(path: &str) -> Case {
             die("unknown case line");
         }
     }
-    if c.iwad.as_os_str().is_empty() {
+    if c.iwad.is_empty() {
         die("case has no iwad line");
     }
     c
@@ -404,11 +404,10 @@ fn list_files(out: &mut BufWriter<File>, dir: &Path, rel: &str) {
 pub fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
     let c = parse_case(case_path);
 
-    let out = match File::create(out_path) {
+    let mut out = match File::create(out_path) {
         Ok(f) => BufWriter::new(f),
         Err(_) => die("cannot write"),
     };
-    let mut out = out;
 
     // chdir to the (empty) work directory, as the harness does.
     let workdir = match std::fs::canonicalize(workdir) {
@@ -429,13 +428,13 @@ pub fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
 
     // The engine: W_AddFile, then D_DoomMain up to D_StartTitle.
     let mut wad = Wad::new();
-    match wad.add_file(iwad_os_bytes(&c.iwad).as_slice()) {
+    match wad.add_file(&c.iwad) {
         Ok(true) => {}
         _ => die("cannot load"),
     }
     wad.generate_hash_table();
 
-    let iwad_bytes = iwad_os_bytes(&c.iwad);
+    let iwad_bytes = c.iwad.clone();
     let mut argv: Vec<Vec<u8>> = vec![b"doom".to_vec(), b"-iwad".to_vec(), iwad_bytes.clone()];
     argv.extend(c.args.iter().cloned());
 
@@ -529,15 +528,27 @@ fn run_actions(runner: &mut Runner, g: &mut Game, ml: &mut MainLoop, actions: &[
                 }
             }
             // G_SaveGame / G_LoadGame come with the save increment.
-            Action::Save { .. } | Action::Load { .. } => {
-                eprintln!("doom-headless: save/load actions are not implemented yet");
+            a => {
+                let slot = match a {
+                    Action::Save { slot, .. } | Action::Load { slot, .. } => *slot,
+                    _ => 0,
+                };
+                eprintln!("doom-headless: save/load action (slot {slot}) is not implemented yet");
             }
         }
     }
 }
 
-/// The bytes of the IWAD path (for `Wad::add_file` and `Game::boot`).
-fn iwad_os_bytes(p: &Path) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    p.as_os_str().as_bytes().to_vec()
+/// The harness's `iwad_path`: `$DOOM_IWAD_DIR` (default /opt/freedoom)
+/// joined with the name, as bytes.
+fn iwad_bytes(name: &[u8]) -> Vec<u8> {
+    if name.contains(&b'/') || name == b".." || name == b"." {
+        die("bad iwad name");
+    }
+    let dir = std::env::var("DOOM_IWAD_DIR").unwrap_or_default();
+    let dir = if dir.is_empty() { "/opt/freedoom".to_string() } else { dir };
+    let mut p = dir.into_bytes();
+    p.push(b'/');
+    p.extend_from_slice(name);
+    p
 }

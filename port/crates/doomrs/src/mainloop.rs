@@ -983,6 +983,11 @@ mod tests {
     /// the opening wipe) in 1400 harness ticks when nothing interrupts.
     #[test]
     fn idle_timing() {
+        // The IWADs live outside the port; skip when this tree has none.
+        let wadpath = format!("{}/../../../ref/wads", env!("CARGO_MANIFEST_DIR"));
+        if std::fs::metadata(&wadpath).is_err() {
+            return;
+        }
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../ref/wads/freedoom2.wad");
         let mut wad = Wad::new();
         assert!(wad.add_file(path.as_bytes()).unwrap());
