@@ -1,0 +1,28 @@
+# Builds the check environment (docker/Dockerfile) and pushes it to GHCR.
+# Manual only: it never runs on pull requests. swarm.yaml pins the result
+# by digest, so pushing a new image changes nothing until swarm.yaml does.
+name: image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: push
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/doomgeneric-rs-env:1
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - run: echo "digest ${{ steps.push.outputs.digest }}"

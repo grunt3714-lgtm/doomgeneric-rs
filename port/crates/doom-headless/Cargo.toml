@@ -1,0 +1,10 @@
+[package]
+name = "doom-headless"
+description = "Headless test runner: same command line and trace as ref/harness (doomref)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doom = { path = "../doom" }

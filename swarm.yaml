@@ -1,0 +1,303 @@
+# Swarm Board manifest: port doomgeneric (C Doom) to Rust, matching it exactly.
+# How the comparison works: ref/HARNESS.md. Rules for the port: scripts/checks/purity.py.
+version: 1
+name: doomgeneric-rs
+title: "Doom in Rust: an exact port of doomgeneric"
+summary: "A Rust port of the C Doom engine doomgeneric that plays exactly the same: given the same game data and the same key presses it draws the same frames, makes the same sound calls and reaches the same game state, frame for frame. The C original (ref/) is the specification; checks compare the two on random inputs."
+tags: [porting, rust, doom, game, differential, emulation]
+license: GPL-2.0-or-later
+legal_notes: "doomgeneric is GPL-2.0 (ref/doomgeneric/LICENSE); the port is a derived work under GPL-2.0-or-later. Game data for the checks is Freedoom 0.13.0 (BSD-3-Clause), inside the container image only. No commercial id Software data is in the repo or the image."
+
+governance:
+  mode: open
+  approvals_required: 1
+  approvers: anyone
+  manifest_change_approvals: 2
+
+verification:
+  independent_reruns: 2
+
+acceptance:
+  finished_when: "port doom to rust that plays exactly the same, pixel perfect match, same sound, game play needs to match per input. (The original is doomgeneric, the C Doom engine.)"
+  matches_an_original: true
+  expectations:
+    - {id: same-frames, what: "Given the same Freedoom game data and the same key presses, the Rust port draws exactly the same 640x400 frames as doomgeneric, frame for frame, pixel for pixel.", checks: [diff-title, diff-menu, diff-demo-video, diff-play-video, diff-save, diff-finale]}
+    - {id: same-sound, what: "At every frame the port makes the same sound and music calls as doomgeneric: which sound effect starts, on which channel, its volume and stereo position, and which music plays.", checks: [diff-title, diff-menu, diff-demo-sound, diff-play-sound, diff-save, diff-finale]}
+    - {id: same-gameplay, what: "Per input, gameplay matches: after every frame the game state (player, every monster and object, every sector, random number position) is identical to doomgeneric's.", checks: [diff-title, diff-menu, diff-demo-state, diff-play-state, diff-save, diff-finale]}
+    - {id: same-files, what: "Saved games and recorded demos the port writes are byte-identical to doomgeneric's, and loading a save continues identically.", checks: [diff-save]}
+    - {id: no-c, what: "The engine and its test runner contain no C and call no C: no dependencies outside the project, no build scripts, no extern blocks or linking attributes.", checks: [purity]}
+    - {id: safe-rust, what: "The engine and its test runner are safe Rust only: every crate has #![forbid(unsafe_code)] and no source uses unsafe.", checks: [purity]}
+    - {id: not-slower, what: "The port is not slower than doomgeneric: on the same machine, its median time on a fixed set of demo and gameplay runs is at most the C version's (ratio <= 1.0, no margin).", checks: [speed]}
+    - {id: no-regressions, what: "Once a part of the game matches the original (a category listed in port/SUPPORTED), no later change may break or drop it.", checks: [regress]}
+    - {id: playable-app, what: "A separate app (app/) lets a person actually play the port in a window with keyboard and sound; it may use window and audio libraries.", unverified: "Whether a window opens, takes keys and plays audio needs a screen and speakers; no check runs it."}
+    - {id: commercial-wads, what: "The port behaves the same as doomgeneric with the commercial doom.wad and doom2.wad too.", unverified: "Commercial game data cannot be in a public repo or image; all checks use Freedoom."}
+    - {id: pwads, what: "Loading extra map files with -file behaves the same as doomgeneric.", unverified: "The harness has no PWAD test data yet; the swarm can add a check through the parity list."}
+  out_of_scope:
+    - "Multiplayer and network play (netcode)."
+    - "Comparing the mixed audio waveform: doomgeneric hands sounds to the OS audio library to mix, so sound is compared as the calls the engine makes each frame."
+    - "Mouse and joystick input: doomgeneric's platform interface only delivers keyboard events."
+    - "Features doomgeneric itself compiles out: DEHACKED patches and WAD merging."
+
+parity:
+  reference: ["ref/**"]
+  list_template: parity-list
+  cover_template: cover
+  items:
+    - {id: wad, what: "WAD files: header, lump directory, lookup by name (case-insensitive, last match wins) and by index, reading lumps", kind: format, checks: [diff-wad]}
+    - {id: fixed-math, what: "Fixed-point multiply and divide (including overflow cases), sine/tangent/arctangent tables, SlopeDiv, R_PointToAngle2, P_AproxDistance", kind: function, checks: [diff-math]}
+    - {id: random, what: "The two random number generators (M_Random, P_Random) and their shared table", kind: function, checks: [diff-math, diff-demo-state]}
+    - {id: startup, what: "Start-up: IWAD identification, default config, window title, first frame", kind: behaviour, checks: [diff-title]}
+    - {id: video-out, what: "Palette, gamma, 2x scaling of the 320x200 screen into the 640x400 32-bit frame buffer, patch drawing", kind: format, checks: [diff-title, diff-menu]}
+    - {id: menus, what: "Menus, help screens, volume/detail/size/gamma keys and their sounds", kind: behaviour, checks: [diff-menu]}
+    - {id: timing, what: "The game loop timing (TryRunTics, sleeps, tics per frame) against the virtual clock", kind: behaviour, checks: [diff-title, diff-demo-state]}
+    - {id: demo-playback, what: "The attract loop and playing back the IWAD's demos", kind: behaviour, checks: [diff-demo-state, diff-demo-video, diff-demo-sound]}
+    - {id: simulation, what: "Game simulation: player movement, weapons, monsters and their AI, projectiles, items, doors, lifts, floors, crushers, switches, teleporters, damage", kind: behaviour, checks: [diff-demo-state, diff-play-state]}
+    - {id: renderer, what: "3D renderer: BSP walls, floors and ceilings, sky, sprites, player weapon, lighting and colormaps, screen size and detail", kind: behaviour, checks: [diff-demo-video, diff-play-video]}
+    - {id: wipe, what: "The screen melt between game states", kind: behaviour, checks: [diff-demo-video, diff-finale]}
+    - {id: status-bar-hud, what: "Status bar, face, HUD messages", kind: behaviour, checks: [diff-demo-video, diff-play-video]}
+    - {id: automap, what: "Automap drawing, zoom, follow mode, marks, grid", kind: behaviour, checks: [diff-play-video, diff-play-state]}
+    - {id: cheats, what: "Cheat codes (iddqd, idkfa, idfa, idclip, idbehold*, idchoppers, iddt, idmypos, idmus, idclev)", kind: behaviour, checks: [diff-play-state, diff-play-video]}
+    - {id: pause, what: "Pause", kind: behaviour, checks: [diff-play-state]}
+    - {id: skills-flags, what: "Skill levels and -fast, -respawn, -nomonsters, -warp", kind: flag, checks: [diff-play-state]}
+    - {id: sound-calls, what: "Sound effects: channel choice, priority, distance volume and stereo separation, stopping and updating sounds", kind: behaviour, checks: [diff-demo-sound, diff-play-sound]}
+    - {id: music-calls, what: "Music: which song per map and screen, volume, pause and resume", kind: behaviour, checks: [diff-demo-sound, diff-play-sound, diff-title]}
+    - {id: savegame, what: "Saving and loading games: the save file's bytes and the game continuing identically after a load", kind: format, checks: [diff-save]}
+    - {id: demo-record, what: "Recording demos with -record: the .lmp file's bytes", kind: format, checks: [diff-save]}
+    - {id: intermission, what: "Intermission screens (kills/items/secrets/time tallies)", kind: behaviour, checks: [diff-finale]}
+    - {id: finale, what: "Episode and game end text screens, bunny/cast sequences", kind: behaviour, checks: [diff-finale]}
+    - {id: speed, what: "Not slower than the C version on the same machine", kind: performance, checks: [speed]}
+    - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
+    - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
+    - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
+
+environment:
+  image: "IMAGE_PLACEHOLDER"
+  description: "Debian bookworm with Rust 1.100.1, gcc, make, python3; Freedoom 0.13.0 IWADs in /opt/freedoom; the C reference prebuilt in /opt/doomref (docker/Dockerfile)."
+
+checks:
+  - id: purity
+    kind: test-suite
+    required: true
+    description: "The port is safe Rust with no C, builds offline, and its own tests pass."
+    command: "python3 scripts/checks/purity.py"
+    output: tap
+    timeout_s: 1800
+  - id: regress
+    kind: test-suite
+    required: true
+    description: "Fixed cases for every category listed in port/SUPPORTED match the reference; others are skipped. A passing category can never be dropped."
+    command: "python3 scripts/checks/regress.py"
+    output: tap
+    timeout_s: 3600
+  - {id: diff-wad, kind: differential, required: false, cases: 20, timeout_s: 600, determinism: {single_thread: true},
+     description: "WAD reading: lump lookups by name and index give the same lumps",
+     generator_command: "python3 scripts/swarm/gen.py wad",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - {id: diff-math, kind: differential, required: false, cases: 20, timeout_s: 600, determinism: {single_thread: true},
+     description: "fixed-point maths, trig tables, random numbers and angles give the same values",
+     generator_command: "python3 scripts/swarm/gen.py math",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - {id: diff-title, kind: differential, required: false, cases: 12, timeout_s: 1800, determinism: {single_thread: true},
+     description: "start-up and title screen: same frames, sound calls and game state",
+     generator_command: "python3 scripts/swarm/gen.py title",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - {id: diff-menu, kind: differential, required: false, cases: 16, timeout_s: 1800, determinism: {single_thread: true},
+     description: "menus on the title screen with random keys: same frames, sound and state",
+     generator_command: "python3 scripts/swarm/gen.py menu",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - {id: diff-demo-state, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
+     description: "attract loop and demo playback: same game state every frame",
+     generator_command: "python3 scripts/swarm/gen.py demo",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-demo-sound, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
+     description: "attract loop and demo playback: same sound and music calls",
+     generator_command: "python3 scripts/swarm/gen.py demo",
+     reference_command: "python3 scripts/swarm/run.py ref sound",
+     command: "python3 scripts/swarm/run.py port sound"}
+  - {id: diff-demo-video, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
+     description: "attract loop and demo playback: same frames, pixel for pixel",
+     generator_command: "python3 scripts/swarm/gen.py demo",
+     reference_command: "python3 scripts/swarm/run.py ref video",
+     command: "python3 scripts/swarm/run.py port video"}
+  - {id: diff-play-state, kind: differential, required: false, cases: 16, timeout_s: 3600, determinism: {single_thread: true},
+     description: "random gameplay on random maps and skills: same game state every frame",
+     generator_command: "python3 scripts/swarm/gen.py play",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-play-sound, kind: differential, required: false, cases: 16, timeout_s: 3600, determinism: {single_thread: true},
+     description: "random gameplay: same sound and music calls",
+     generator_command: "python3 scripts/swarm/gen.py play",
+     reference_command: "python3 scripts/swarm/run.py ref sound",
+     command: "python3 scripts/swarm/run.py port sound"}
+  - {id: diff-play-video, kind: differential, required: false, cases: 16, timeout_s: 3600, determinism: {single_thread: true},
+     description: "random gameplay: same frames, pixel for pixel",
+     generator_command: "python3 scripts/swarm/gen.py play",
+     reference_command: "python3 scripts/swarm/run.py ref video",
+     command: "python3 scripts/swarm/run.py port video"}
+  - {id: diff-save, kind: differential, required: false, cases: 10, timeout_s: 3600, determinism: {single_thread: true},
+     description: "gameplay with saving, loading and demo recording: same everything, same files written",
+     generator_command: "python3 scripts/swarm/gen.py save",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - {id: diff-finale, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
+     description: "leaving a last map: intermission, text screens and cast are the same",
+     generator_command: "python3 scripts/swarm/gen.py finale",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
+  - id: speed
+    kind: test-suite
+    required: false
+    description: "Median port time / median C time on a fixed workload, same machine, must be <= 1.0; fails if the traces differ."
+    command: "python3 scripts/checks/speed.py"
+    output: tap
+    timeout_s: 3600
+
+protected_paths: [ref/**, scripts/**, docker/**, .github/**, swarm.yaml, LICENSE]
+
+task_kinds:
+  implement: {description: "Port a part of doomgeneric to Rust until its checks match the C reference."}
+  optimize: {description: "Make the port faster without changing any output."}
+  goal: {description: "The whole port matching; stays open until every parity item is met."}
+  parity: {description: "Extend the parity list and the test generators to reach more of the original."}
+
+tasks:
+  source: [manifest, split, issues-labeled:swarm]
+  lease_minutes: 120
+  heartbeat_minutes: 10
+  max_lease_hours: 24
+  max_open_per_owner: 2
+  list:
+    - id: port-wad
+      title: "Port WAD reading (w_wad, w_file)"
+      kind: implement
+      level: 1
+      group: "wad"
+      checks: [diff-wad]
+      statement: "Implement `doom-headless wad` on a Rust WAD reader in crates/doom. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py wad; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add wad to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-math
+      title: "Port fixed-point maths, tables and random numbers"
+      kind: implement
+      level: 1
+      group: "math"
+      checks: [diff-math]
+      statement: "Port m_fixed, tables (finesine, finetangent, tantoangle, SlopeDiv), m_random, R_PointToAngle2 and P_AproxDistance into crates/doom with -fwrapv semantics (wrapping arithmetic) and implement `doom-headless math`. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py math; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add math to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-title
+      title: "Boot to the title screen"
+      kind: implement
+      level: 3
+      group: "title"
+      checks: [diff-title]
+      blocked_by: [port-wad, port-math]
+      statement: "Implement `doom-headless run` far enough that start-up and the title screen match: config defaults, IWAD identification, zone/WAD caching as needed, video (palette, patches, 2x scaling to 640x400), the game loop timing on the virtual clock, window title, title music calls. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py title; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add title to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-menu
+      title: "Port the menus"
+      kind: implement
+      level: 3
+      group: "menu"
+      checks: [diff-menu]
+      blocked_by: [port-title]
+      statement: "Port m_menu, hu_lib/hu_stuff text drawing and the function keys the menu category uses (F1-F11, -, =), with their sounds. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py menu; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add menu to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-demo-state
+      title: "Port the game simulation (demo playback state)"
+      kind: implement
+      level: 5
+      group: "demo"
+      checks: [diff-demo-state]
+      blocked_by: [port-title]
+      statement: "Port the game simulation (g_game, p_*, info, d_items, r_main's view setup needed by the simulation) so demo playback reaches the same game state every frame. This is large: split it (tasks.source has split) into pieces such as map loading, movement, monsters, specials. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py demo; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref state; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port state; diff -r r p. When it matches, add demo-state to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-demo-video
+      title: "Port the renderer, status bar and wipe (demo frames)"
+      kind: implement
+      level: 5
+      group: "demo"
+      checks: [diff-demo-video]
+      blocked_by: [port-demo-state]
+      statement: "Port r_* (BSP, segs, planes, things, draw, sky), st_*, wipe and hu_* so demo frames match pixel for pixel. Split it if needed. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py demo; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref video; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port video; diff -r r p. When it matches, add demo-video to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-demo-sound
+      title: "Port sound and music logic (demo)"
+      kind: implement
+      level: 3
+      group: "demo"
+      checks: [diff-demo-sound]
+      blocked_by: [port-demo-state]
+      statement: "Port s_sound and the harness sound/music modules so demo playback makes the same sound and music calls. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py demo; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref sound; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port sound; diff -r r p. When it matches, add demo-sound to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-play-state
+      title: "Match gameplay state on random input"
+      kind: implement
+      level: 4
+      group: "play"
+      checks: [diff-play-state]
+      blocked_by: [port-demo-state]
+      statement: "Make random gameplay (input from the keyboard instead of a demo: movement, weapons, automap, pause, cheats, menus, -fast/-respawn/-nomonsters/-warp) reach the same state every frame. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py play; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref state; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port state; diff -r r p. When it matches, add play-state to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-play-video
+      title: "Match gameplay frames on random input"
+      kind: implement
+      level: 4
+      group: "play"
+      checks: [diff-play-video]
+      blocked_by: [port-play-state, port-demo-video]
+      statement: "Make random gameplay frames match pixel for pixel, including automap, messages and menus over the game. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py play; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref video; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port video; diff -r r p. When it matches, add play-video to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-play-sound
+      title: "Match gameplay sound on random input"
+      kind: implement
+      level: 3
+      group: "play"
+      checks: [diff-play-sound]
+      blocked_by: [port-play-state, port-demo-sound]
+      statement: "Make random gameplay make the same sound and music calls. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py play; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref sound; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port sound; diff -r r p. When it matches, add play-sound to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-save
+      title: "Port saving, loading and demo recording"
+      kind: implement
+      level: 4
+      group: "save"
+      checks: [diff-save]
+      blocked_by: [port-play-state]
+      statement: "Port p_saveg and G_SaveGame/G_LoadGame and -record so the files written are byte-identical and play continues identically after loading. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py save; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add save to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-finale
+      title: "Port intermission and finale"
+      kind: implement
+      level: 3
+      group: "finale"
+      checks: [diff-finale]
+      blocked_by: [port-play-video, port-play-sound]
+      statement: "Port wi_stuff and f_finale (text screens, bunny scroller, cast) so leaving a last map matches. Read ref/HARNESS.md first: the C reference (ref/) is the specification, and port/crates/doom-headless must write the same trace as doomref. Check locally in the image (docker/Dockerfile): SWARM_SEED=$RANDOM SWARM_OUT=c python3 scripts/swarm/gen.py finale; SWARM_CASES=c SWARM_OUT=r python3 scripts/swarm/run.py ref all; SWARM_CASES=c SWARM_OUT=p python3 scripts/swarm/run.py port all; diff -r r p. When it matches, add finale to port/SUPPORTED so scripts/checks/regress.py guards it from then on."
+    - id: port-speed
+      title: "Make the port at least as fast as the C version"
+      kind: optimize
+      level: 4
+      group: "speed"
+      checks: [speed]
+      blocked_by: [port-play-video, port-play-sound]
+      statement: "Run python3 scripts/checks/speed.py in the image: it prints port_time_ratio = median port time / median C time on fixed demo and gameplay runs (1000 if the traces differ). It must be <= 1.0. Optimise crates/doom without unsafe code and without changing any trace."
+    - id: playable-app
+      title: "A playable app for the Rust port (app/)"
+      kind: implement
+      level: 3
+      group: "app"
+      blocked_by: [port-demo-video]
+      statement: "Create app/ as its own Cargo project, outside the port/ workspace, depending on port/crates/doom by path. It opens a window, maps the keyboard to doom key codes, shows the 640x400 frames, plays the sound effects and music the engine asks for, and uses a real clock. It may use window and audio crates (these may use unsafe or C internally); the engine crate itself stays pure. No check runs it: show screenshots or a short video in the PR. Do not change port/ or anything protected in this PR."
+    - id: at-parity
+      title: "The port matches doomgeneric everywhere"
+      kind: goal
+      goal: true
+      checks: [diff-wad, diff-math, diff-title, diff-menu, diff-demo-state, diff-demo-sound, diff-demo-video, diff-play-state, diff-play-sound, diff-play-video]
+      statement: "Open until every parity item is met or excluded: every differential check (including diff-save and diff-finale) passes on fresh seeds and speed holds. Find whatever still differs (run the checks on new seeds) and fix it in port/."
+
+templates:
+  parity-list:
+    title: "List what the parity list misses ({listed} listed)"
+    kind: parity
+    statement: "The parity list in swarm.yaml has {listed} items. Find behaviour of doomgeneric (ref/doomgeneric) that no item or generator category reaches, for example -file PWADs, -timedemo, other command-line flags, rare specials or error messages. Propose new items and generator cases that exercise them through a manifest-change PR (it needs the extra approvals)."
+    params:
+      listed: {type: integer, minimum: 0, maximum: 2000}
+  cover:
+    title: "Make {item} match doomgeneric"
+    kind: implement
+    statement: "Verifiers found that parity item {item} does not match the C reference on fresh inputs. Reproduce with the item's checks on new seeds (see ref/HARNESS.md and the check commands in swarm.yaml), find the first differing trace line, and fix the port so it matches. Never edit ref/ or scripts/."
+    params:
+      item: {type: string, pattern: "[A-Za-z0-9_.:+-]+"}

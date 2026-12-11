@@ -1,0 +1,9 @@
+[package]
+name = "doom"
+description = "Doom engine: a Rust port of doomgeneric (safe Rust, std only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
