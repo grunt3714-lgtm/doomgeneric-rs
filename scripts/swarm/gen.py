@@ -285,6 +285,10 @@ def main():
         count = int(os.environ["SWARM_CASES"])
     if len(sys.argv) == 3:
         count = int(sys.argv[2])
+    # A zero-count generator writes nothing and exits 0, so a differential
+    # check would "pass" with no cases; fail loudly instead.
+    if count < 1:
+        sys.exit("gen.py: %s: case count is %d; a check needs at least one case" % (cat, count))
     seed = os.environ.get("SWARM_SEED", "1")
     out = os.environ.get("SWARM_OUT") or "cases"
     os.makedirs(out, exist_ok=True)
