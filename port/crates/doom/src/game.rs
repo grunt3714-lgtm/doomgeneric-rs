@@ -328,7 +328,16 @@ impl Engine {
 
         self.oldgamestate = self.gamestate;
         match self.gamestate {
-            GS_LEVEL => self.p_ticker(),
+            GS_LEVEL => {
+                self.p_ticker();
+                // C G_Ticker GS_LEVEL (g_game.c:1007): P_Ticker(); ST_Ticker();
+                // AM_Ticker(); HU_Ticker(). ST_Ticker's only hash-relevant
+                // effect is st_randomnumber = M_Random() (st_stuff.c:928),
+                // which advances rndindex; the status bar itself is not
+                // ported. AM/HU tickers use no randomness and touch no
+                // hashed state, so they are elided here.
+                self.random.m_random();
+            }
             GS_DEMOSCREEN => self.d_page_ticker(),
             GS_INTERMISSION => self.i_error("G_Ticker: WI_Ticker unimplemented"),
             GS_FINALE => self.i_error("G_Ticker: F_Ticker unimplemented"),
