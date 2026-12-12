@@ -680,8 +680,9 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
                 if frame >= a && frame <= b {
                     let p = &engine.players[engine.consoleplayer as usize];
                     eprintln!(
-                        "DBG f={frame} gs={} ga={} lt={} gt={} sk={} ep={} map={} prnd={} rnd={} pst={} hp={} mobj={} nsec={} net={} netdemo={} longtics={}",
+                        "DBG f={frame} gs={} ga={} lt={} gt={} mk={} ltm={} sk={} ep={} map={} prnd={} rnd={} pst={} hp={} mobj={} nsec={} net={} netdemo={} longtics={}",
                         engine.gamestate, engine.gameaction, engine.leveltime, engine.gametic,
+                        engine.maketic, engine.lasttime,
                         engine.gameskill, engine.gameepisode, engine.gamemap,
                         engine.random.prndindex, engine.random.rndindex,
                         p.playerstate, p.health,
