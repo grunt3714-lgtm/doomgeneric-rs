@@ -26,6 +26,13 @@ pub fn i_error(msg: &str) -> ! {
     std::process::exit(255);
 }
 
+/// `R_VideoErase` (r_draw.c:919): copies `count` bytes at `ofs` from
+/// `background_buffer` onto the screen — but only when `background_buffer`
+/// is non-NULL, and that buffer is allocated only by `R_ExecuteSetViewSize`
+/// and `R_DrawViewBorder` (level play). The port has neither yet, so it is
+/// always NULL and the call is a faithful no-op.
+pub fn r_video_erase(_ofs: usize, _count: i32) {}
+
 impl Engine {
     /// Method form of [`i_error`] (the C calls it as a plain function).
     pub fn i_error(&self, msg: &str) -> ! {
@@ -129,8 +136,9 @@ impl Engine {
     pub fn r_init(&mut self) {}
 
     /// `R_ExecuteSetViewSize` (r_main.c): computes the view size and clears
-    /// `setsizeneeded`. The size variables are only read by the renderer,
-    /// which the title screen never runs.
+    /// `setsizeneeded`. The size variables are read by the renderer and by
+    /// `HUlib_eraseTextLine` (hu.rs) — both level-play only; the title
+    /// screen runs neither.
     pub fn r_execute_set_view_size(&mut self) {
         self.setsizeneeded = false;
     }
@@ -141,9 +149,11 @@ impl Engine {
     /// state hash confirms (S(0) has none).
     pub fn p_init(&mut self) {}
 
-    /// `HU_Init` (hu_stuff.c): the chat/font state; nothing reads it at the
-    /// title screen.
-    pub fn hu_init(&mut self) {}
+    /// `S_StartSound` (s_sound.c): play `sfx` on behalf of `player`. The
+    /// port's only caller is HU_Ticker's netgame chat branch — netgame is
+    /// false at the title screen, and sound events are not in the trace —
+    /// so the channel bookkeeping (the sound task's) is stubbed silent.
+    pub fn s_start_sound(&mut self, _player: i32, _sfx: i32) {}
 
     /// `ST_Init` (st_stuff.c): the status-bar state; drawn only in
     /// `GS_LEVEL`.

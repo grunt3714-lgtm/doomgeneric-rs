@@ -9,6 +9,7 @@
 pub mod argv;
 pub mod engine;
 pub mod game;
+pub mod hu;
 pub mod menu;
 pub mod sound;
 pub mod stubs;

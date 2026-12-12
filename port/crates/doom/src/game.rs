@@ -191,12 +191,6 @@ pub struct Event {
 }
 
 impl Engine {
-    /// `HU_dequeueChatChar` (hu_stuff.c): the chatmail queue is empty at the
-    /// title screen — it is only filled by level play.
-    pub fn hu_dequeue_chat_char(&mut self) -> u8 {
-        0
-    }
-
     /// `G_Ticker` (g_game.c:854). Title path: `playeringame[0]` copies the
     /// zeroed netcmd into the player, no action fires, and
     /// `GS_DEMOSCREEN` runs `D_PageTicker`.

@@ -10,6 +10,7 @@
 //! C really does.
 
 use crate::game::*;
+use crate::hu::Hu;
 use crate::m_random::Random;
 use crate::sound::{Channel, MusicInfo, NUMMUSIC, SNDDEVICE_SB};
 use crate::stubs::*;
@@ -212,6 +213,20 @@ pub struct Engine {
     /// d_loop.c's `net_client_connected`.
     pub net_client_connected: bool,
 
+    // ---- hu_stuff.c / hu_lib.c ----
+    /// The heads-up display: STCFN font, widgets, message state and the
+    /// chatmail queue (hu_stuff.c's statics).
+    pub hu: Hu,
+    /// r_main.c's view-window globals — `HUlib_eraseTextLine` reads them;
+    /// `R_ExecuteSetViewSize` sets them (level play), so they are zero
+    /// until then, matching the C's zero-initialised globals.
+    pub viewwindowx: i32,
+    pub viewwindowy: i32,
+    pub viewwidth: i32,
+    pub viewheight: i32,
+    /// m_menu.c's `showMessages` (init 1) — `HU_Ticker` reads it.
+    pub show_messages: bool,
+
     // ---- level state (empty at the title screen; the state hash reads it) ----
     /// The thinker list (thinkercap in the C). Empty: P_Init spawns none.
     pub thinkers: Vec<Thinker>,
@@ -347,6 +362,12 @@ impl Engine {
             display_oldgamestate: -1,
             screensaver_mode: false,
             net_client_connected: false,
+            hu: Hu::new(),
+            viewwindowx: 0,
+            viewwindowy: 0,
+            viewwidth: 0,
+            viewheight: 0,
+            show_messages: true, // m_menu.c: showMessages = 1
             thinkers: Vec::new(),
             sectors: Vec::new(),
             numsectors: 0,
@@ -562,7 +583,7 @@ impl Engine {
     }
 
     /// doomstat.h:69's `logical_gamemission` macro.
-    fn logical_gamemission(&self) -> i32 {
+    pub fn logical_gamemission(&self) -> i32 {
         if self.gamemission == MISSION_PACK_CHEX {
             MISSION_DOOM
         } else if self.gamemission == MISSION_PACK_HACX {
@@ -758,6 +779,13 @@ impl Engine {
             self.i_error("D_Display: wipe unimplemented (level transitions)");
         }
 
+        // `HU_Erase` (d_main.c:208): the HUD is only erased during a level,
+        // and only once a tic has been drawn. The title screen
+        // (GS_DEMOSCREEN) never passes the gate.
+        if self.gamestate == GS_LEVEL && self.gametic != 0 {
+            self.hu_erase();
+        }
+
         match self.gamestate {
             GS_DEMOSCREEN => self.d_page_drawer(),
             GS_LEVEL => self.i_error("D_Display: GS_LEVEL render unimplemented (level play)"),
@@ -765,6 +793,13 @@ impl Engine {
         }
 
         // I_UpdateNoBlit: empty in the C.
+
+        // `HU_Drawer` (d_main.c:247): the same gate as HU_Erase — a level,
+        // and a tic drawn. In the C it follows R_RenderPlayerView, which is
+        // the port's GS_LEVEL branch of the match above.
+        if self.gamestate == GS_LEVEL && self.gametic != 0 {
+            self.hu_drawer();
+        }
 
         // Set the palette when the gamestate changes and we are not in a
         // level (the level path uses its own colormaps).
