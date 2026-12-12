@@ -2643,9 +2643,11 @@ pub const WP_PLASMA: i32 = 5;
 pub const WP_BFG: i32 = 6;
 pub const WP_CHAINSAW: i32 = 7;
 pub const WP_SUPERSHOTGUN: i32 = 8;
-/// `wp_nochange` (doomdef.h:121): sits after `NUMWEAPONS`, meaning "no
-/// pending weapon change".
-pub const WP_NOCHANGE: i32 = 9;
+/// `wp_nochange` (doomdef.h:121): sits after `NUMWEAPONS` (which is itself
+/// an enum member = 9), meaning "no pending weapon change". The C enum is
+/// wp_fist=0 .. wp_supershotgun=8, NUMWEAPONS=9, wp_nochange=10 -- so this
+/// is 10, not 9 (the value is state-hashed via `pendingweapon`).
+pub const WP_NOCHANGE: i32 = 10;
 
 /// `powertype_t` (doomdef.h:140).
 pub const PW_INVULNERABILITY: i32 = 0;
