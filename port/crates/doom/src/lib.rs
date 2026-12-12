@@ -17,6 +17,7 @@ pub mod video;
 
 pub mod m_fixed;
 pub mod m_random;
+pub mod p_setup;
 pub mod tables;
 pub mod tables_math;
 pub mod w_wad;
