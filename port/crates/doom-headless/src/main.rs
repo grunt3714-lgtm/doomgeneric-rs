@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     match mode {
         "math" if args.len() == 4 => math_mode(&args[2], &args[3]),
         "wad" if args.len() == 4 => wad_mode(&args[2], &args[3]),
+        "run" if args.len() == 5 => run_mode(&args[2], &args[3], &args[4]),
         "run" | "wad" | "math" => {
             eprintln!("doom-headless: mode {mode} is not implemented yet");
             ExitCode::from(3)
@@ -224,4 +225,477 @@ fn wad_mode(case: &str, out: &str) -> ExitCode {
         return die(&format!("cannot write {out}: {e}"));
     }
     ExitCode::SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// run mode: the harness-faithful headless runner (harness.c's run_mode).
+// ---------------------------------------------------------------------------
+
+use doom::engine::Engine;
+use doom::game::*;
+use doom::Platform;
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x100000001b3;
+
+fn fnv_i32(mut h: u64, v: i32) -> u64 {
+    for b in v.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+fn fnv_bytes(data: &[u8]) -> u64 {
+    let mut h = FNV_OFFSET;
+    for &b in data {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+/// One parsed run case (harness.c's `parse_run_case`).
+struct RunCase {
+    iwad: String,
+    /// Extra argv from `arg <rest-of-line>` directives.
+    args: Vec<String>,
+    frames: i64,
+    /// `(frame, pressed, key)` from `key <frame> down|up <code>` lines.
+    keys: Vec<(i64, bool, u8)>,
+    /// `(frame, kind, slot, desc)`; kind 1=save, 2=load, 3=exitlevel.
+    actions: Vec<(i64, i32, i64, String)>,
+}
+
+fn parse_run_case(text: &str) -> RunCase {
+    let mut case = RunCase {
+        iwad: String::new(),
+        args: Vec::new(),
+        frames: 0,
+        keys: Vec::new(),
+        actions: Vec::new(),
+    };
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(2, ' ');
+        let tok = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("");
+        match tok {
+            // The case's own mode line; run.py dispatches on it too.
+            "mode" => {
+                if rest.trim() != "run" {
+                    panic!("unsupported case mode: {}", rest.trim());
+                }
+            }
+            "iwad" => case.iwad = rest.trim().to_string(),
+            "arg" => case.args.push(rest.trim().to_string()),
+            "frames" => case.frames = rest.trim().parse().expect("frames"),
+            "key" => {
+                // key <frame> down|up <code>
+                let mut it = rest.split_whitespace();
+                let frame: i64 = it.next().expect("key frame").parse().expect("key frame");
+                let dir = it.next().expect("key dir");
+                let pressed = match dir {
+                    "down" => true,
+                    "up" => false,
+                    _ => panic!("key direction"),
+                };
+                let code: u32 = it.next().expect("key code").parse().expect("key code");
+                case.keys.push((frame, pressed, code as u8));
+            }
+            "save" => {
+                // save <frame> <slot> <desc...>
+                let mut it = rest.splitn(3, ' ');
+                let frame: i64 = it.next().expect("save frame").parse().expect("save frame");
+                let slot: i64 = it.next().expect("save slot").parse().expect("save slot");
+                case.actions.push((frame, 1, slot, it.next().unwrap_or("").to_string()));
+            }
+            "load" => {
+                // load <frame> <slot>
+                let mut it = rest.splitn(2, ' ');
+                let frame: i64 = it.next().expect("load frame").parse().expect("load frame");
+                let slot: i64 = it.next().expect("load slot").parse().expect("load slot");
+                case.actions.push((frame, 2, slot, String::new()));
+            }
+            "exitlevel" => {
+                let frame: i64 = rest.trim().parse().expect("exitlevel frame");
+                case.actions.push((frame, 3, 0, String::new()));
+            }
+            other => panic!("unknown case directive: {other}"),
+        }
+    }
+    case
+}
+
+/// The harness's platform, traced: every DG_*/Snd_*/Mus_* call the engine
+/// makes becomes one trace line, in C order, exactly as harness.c does.
+struct TracePlatform {
+    frame: i64,
+    draw_index: i64,
+    /// `clock_ms` — starts at 1 (harness.c: `frame=0; clock_ms=1`), only
+    /// `sleep_ms` moves it.
+    clock_ms: u32,
+    out: std::fs::File,
+    keys: Vec<(i64, bool, u8)>,
+    keypos: usize,
+    /// `channel_end[NUM_CHANNELS]` for Snd_SoundIsPlaying.
+    channel_end: Vec<i64>,
+    /// The registered/playing song (Mus_* bookkeeping).
+    next_song: usize,
+    playing_song: usize,
+    song_paused: bool,
+}
+
+impl TracePlatform {
+    fn new(out: std::fs::File, keys: Vec<(i64, bool, u8)>) -> Self {
+        Self {
+            frame: 0,
+            draw_index: 0,
+            clock_ms: 1,
+            out,
+            keys,
+            keypos: 0,
+            channel_end: vec![0; 16], // NUM_CHANNELS
+            next_song: 0,
+            playing_song: 0,
+            song_paused: false,
+        }
+    }
+
+    fn line(&mut self, s: String) {
+        use std::io::Write;
+        self.out.write_all(s.as_bytes()).expect("trace write");
+    }
+}
+
+impl Platform for TracePlatform {
+    fn draw_frame(&mut self, pixels: &[u32]) {
+        // DG_DrawFrame: hash the framebuffer as i32 LE words and print the
+        // V line; DOOMREF_DUMP_DIR's PNG dumps are not set by run.py.
+        let mut h = FNV_OFFSET;
+        for &p in pixels {
+            h = fnv_i32(h, p as i32);
+        }
+        self.line(format!("V {} {} {:016x}\n", self.frame, self.draw_index, h));
+        self.draw_index += 1;
+    }
+
+    fn sleep_ms(&mut self, ms: u32) {
+        self.clock_ms = self.clock_ms.wrapping_add(ms);
+    }
+
+    fn ticks_ms(&mut self) -> u32 {
+        self.clock_ms
+    }
+
+    fn get_key(&mut self) -> Option<(bool, u8)> {
+        // DG_GetKey: deliver queued keys whose frame is due (<= current).
+        while self.keypos < self.keys.len() && self.keys[self.keypos].0 <= self.frame {
+            let ( _, pressed, key) = self.keys[self.keypos];
+            self.keypos += 1;
+            return Some((pressed, key));
+        }
+        None
+    }
+
+    fn set_window_title(&mut self, title: &str) {
+        // DG_SetWindowTitle: the T line.
+        self.line(format!("T {} {}\n", self.frame, title));
+    }
+
+    // ---- sound_module_t (harness Snd_*) ----
+
+    fn snd_init(&mut self, _use_sfx_prefix: bool) -> bool {
+        // Snd_Init: the device list contains SNDDEVICE_SB, so init succeeds.
+        true
+    }
+
+    fn snd_shutdown(&mut self) {}
+
+    fn snd_get_sfx_lump_num(&mut self, _sfx_name: &str, _prefix: bool) -> i32 {
+        // Sfx lump lookup needs the Engine's Wads; no sfx is ever started on
+        // the title path. Wire when a level-play task needs it.
+        -1
+    }
+
+    fn snd_update(&mut self) {}
+
+    fn snd_update_sound_params(&mut self, channel: i32, vol: i32, sep: i32) {
+        self.line(format!("A {} param {} {} {}\n", self.frame, channel, vol, sep));
+    }
+
+    fn snd_start_sound(&mut self, sfx_name: &str, _lumpnum: i32, channel: i32, vol: i32, sep: i32) -> i32 {
+        // Snd_StartSound: the start line; the channel settles immediately.
+        self.line(format!("A {} start {} {} {} {}\n", self.frame, sfx_name, channel, vol, sep));
+        self.channel_end[channel as usize] = self.frame + 1;
+        channel
+    }
+
+    fn snd_stop_sound(&mut self, channel: i32) {
+        self.line(format!("A {} stop {}\n", self.frame, channel));
+        self.channel_end[channel as usize] = 0;
+    }
+
+    fn snd_sound_is_playing(&mut self, channel: i32) -> bool {
+        self.frame < self.channel_end[channel as usize]
+    }
+
+    fn snd_cache_sounds(&mut self, _num_sounds: i32) {}
+
+    // ---- music_module_t (harness Mus_*) ----
+
+    fn music_init(&mut self) {}
+
+    fn music_shutdown(&mut self) {}
+
+    fn music_set_volume(&mut self, volume: i32) {
+        self.line(format!("A {} mvol {}\n", self.frame, volume));
+    }
+
+    fn music_pause(&mut self) {
+        self.line(format!("A {} mpause\n", self.frame));
+        self.song_paused = true;
+    }
+
+    fn music_resume(&mut self) {
+        self.line(format!("A {} mresume\n", self.frame));
+        self.song_paused = false;
+    }
+
+    fn music_register_song(&mut self, data: &[u8]) -> usize {
+        // Mus_RegisterSong: hash the song bytes; the handle is the id.
+        let h = fnv_bytes(data);
+        self.line(format!("A {} mreg {} {:016x}\n", self.frame, data.len(), h));
+        self.next_song += 1;
+        self.next_song
+    }
+
+    fn music_unregister_song(&mut self, handle: usize) {
+        self.line(format!("A {} munreg\n", self.frame));
+        if handle == self.playing_song {
+            self.playing_song = 0;
+        }
+    }
+
+    fn music_play_song(&mut self, handle: usize, looping: bool) {
+        self.line(format!("A {} mplay {}\n", self.frame, looping as i32));
+        self.playing_song = handle;
+        self.song_paused = false;
+    }
+
+    fn music_stop_song(&mut self) {
+        self.line(format!("A {} mstop\n", self.frame));
+        self.playing_song = 0;
+    }
+
+    fn music_is_playing(&mut self) -> bool {
+        self.playing_song != 0 && !self.song_paused
+    }
+
+    fn music_poll(&mut self) {}
+}
+
+/// The harness's `state_hash`, field for field (harness.c:380). The player
+/// order and the ammo/maxammo interleaving are transcribed from the C; at
+/// the title screen every player field is zero, so the order cannot change
+/// the result there — it matters for the later categories.
+fn state_hash(engine: &Engine) -> u64 {
+    let mut h = FNV_OFFSET;
+    h = fnv_i32(h, engine.gametic);
+    h = fnv_i32(h, engine.leveltime);
+    h = fnv_i32(h, engine.gamestate);
+    h = fnv_i32(h, engine.gameaction);
+    h = fnv_i32(h, engine.gameskill);
+    h = fnv_i32(h, engine.gameepisode);
+    h = fnv_i32(h, engine.gamemap);
+    h = fnv_i32(h, engine.paused as i32);
+    h = fnv_i32(h, engine.menuactive as i32);
+    h = fnv_i32(h, engine.automapactive as i32);
+    h = fnv_i32(h, engine.random.prndindex as i32);
+    h = fnv_i32(h, engine.random.rndindex as i32);
+
+    let p = &engine.players[engine.consoleplayer as usize];
+    h = fnv_i32(h, p.playerstate);
+    h = fnv_i32(h, p.viewz);
+    h = fnv_i32(h, p.viewheight);
+    h = fnv_i32(h, p.deltaviewheight);
+    h = fnv_i32(h, p.bob);
+    h = fnv_i32(h, p.health);
+    h = fnv_i32(h, p.armorpoints);
+    h = fnv_i32(h, p.armortype);
+    for &v in p.powers.iter() {
+        h = fnv_i32(h, v);
+    }
+    for &v in p.cards.iter() {
+        h = fnv_i32(h, v);
+    }
+    h = fnv_i32(h, p.backpack);
+    h = fnv_i32(h, p.readyweapon);
+    h = fnv_i32(h, p.pendingweapon);
+    for &v in p.weaponowned.iter() {
+        h = fnv_i32(h, v);
+    }
+    for i in 0..NUMAMMO {
+        h = fnv_i32(h, p.ammo[i]);
+        h = fnv_i32(h, p.maxammo[i]);
+    }
+    h = fnv_i32(h, p.cheats);
+    h = fnv_i32(h, p.refire);
+    h = fnv_i32(h, p.killcount);
+    h = fnv_i32(h, p.itemcount);
+    h = fnv_i32(h, p.secretcount);
+    h = fnv_i32(h, p.damagecount);
+    h = fnv_i32(h, p.bonuscount);
+    h = fnv_i32(h, p.extralight);
+    h = fnv_i32(h, p.fixedcolormap);
+
+    for t in engine.thinkers.iter() {
+        if !t.is_mobj {
+            continue;
+        }
+        h = fnv_i32(h, t.type_);
+        h = fnv_i32(h, t.x);
+        h = fnv_i32(h, t.y);
+        h = fnv_i32(h, t.z);
+        h = fnv_i32(h, t.angle);
+        h = fnv_i32(h, t.momx);
+        h = fnv_i32(h, t.momy);
+        h = fnv_i32(h, t.momz);
+        h = fnv_i32(h, t.health);
+        h = fnv_i32(h, t.tics);
+        h = fnv_i32(h, t.state);
+        h = fnv_i32(h, t.flags);
+        h = fnv_i32(h, t.movedir);
+        h = fnv_i32(h, t.movecount);
+        h = fnv_i32(h, t.reactiontime);
+        h = fnv_i32(h, t.threshold);
+    }
+
+    for s in engine.sectors.iter().take(engine.numsectors as usize) {
+        h = fnv_i32(h, s.floorheight);
+        h = fnv_i32(h, s.ceilingheight);
+        h = fnv_i32(h, s.lightlevel);
+        h = fnv_i32(h, s.special);
+        h = fnv_i32(h, s.floorpic);
+        h = fnv_i32(h, s.ceilingpic);
+    }
+    h
+}
+
+/// `finish` (harness.c): the E line, then the workdir's files as G lines
+/// (recursive, names sorted by strcmp within each directory), then close.
+fn finish(plat: &mut TracePlatform, engine: &Engine, workdir: &str) {
+    // demorecording would write the demo file; never set at the title.
+    plat.line(format!("E {}\n", plat.frame));
+    list_files(plat, workdir, "");
+}
+
+fn list_files(plat: &mut TracePlatform, dir: &str, prefix: &str) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    // strcmp order, as the C's qsort comparator.
+    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    for name in names {
+        let path = format!("{dir}/{name}");
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.is_dir() {
+            list_files(plat, &path, &format!("{prefix}{name}/"));
+        } else if meta.is_file() {
+            let data = std::fs::read(&path).unwrap_or_default();
+            let h = fnv_bytes(&data);
+            plat.line(format!("G {}{} {} {:016x}\n", prefix, name, meta.len(), h));
+        }
+    }
+}
+
+fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
+    let die = |msg: String| -> ExitCode {
+        eprintln!("doom-headless: {msg}");
+        ExitCode::from(2)
+    };
+
+    let case_text = match std::fs::read_to_string(case_path) {
+        Ok(t) => t,
+        Err(e) => return die(format!("cannot read case {case_path}: {e}")),
+    };
+    let case = parse_run_case(&case_text);
+
+    // The IWAD lives in DOOM_IWAD_DIR or /opt/freedoom (harness.c).
+    let iwad_dir = std::env::var("DOOM_IWAD_DIR").unwrap_or_else(|_| "/opt/freedoom".to_string());
+    let iwad_path = format!("{}/{}", iwad_dir.trim_end_matches('/'), case.iwad);
+
+    let out = match std::fs::File::create(out_path) {
+        Ok(f) => f,
+        Err(e) => return die(format!("cannot create {out_path}: {e}")),
+    };
+
+    // chdir into the workdir before the engine starts (harness.c).
+    let wd = match std::fs::canonicalize(workdir) {
+        Ok(p) => p,
+        Err(e) => return die(format!("cannot enter workdir {workdir}: {e}")),
+    };
+    if let Err(e) = std::env::set_current_dir(&wd) {
+        return die(format!("chdir {}: {e}", wd.display()));
+    }
+
+    // argv: ["doom", "-iwad", <path>, ...case args] (harness.c).
+    let mut argv = vec!["doom".to_string(), "-iwad".to_string(), iwad_path];
+    argv.extend(case.args.iter().cloned());
+
+    let mut plat = TracePlatform::new(out, case.keys.clone());
+    let mut engine = Engine::new(argv);
+
+    // Frame 0: the case's actions run before the engine exists (the harness
+    // runs them against a zeroed engine too); save/load/exitlevel are
+    // level-play operations the title cases never carry.
+    run_actions(&mut plat, &engine, &case.actions, 0);
+
+    // doomgeneric_Create → D_DoomMain (through frame 0's Tick).
+    engine.doom_main(&mut plat);
+    plat.line(format!("S 0 {:016x}\n", state_hash(&engine)));
+
+    // Frames 1..N.
+    for frame in 1..=case.frames {
+        plat.frame = frame;
+        plat.draw_index = 0;
+        run_actions(&mut plat, &engine, &case.actions, frame);
+        engine.doomgeneric_tick(&mut plat);
+        plat.line(format!("S {} {:016x}\n", frame, state_hash(&engine)));
+    }
+
+    finish(&mut plat, &engine, ".");
+    ExitCode::from(0)
+}
+
+/// `run_actions` (harness.c): the case's save/load/exitlevel directives for
+/// the current frame. None of them is a title-screen operation; exitlevel
+/// only fires in GS_LEVEL, which the title screen never reaches.
+fn run_actions(_plat: &mut TracePlatform, engine: &Engine, actions: &[(i64, i32, i64, String)], frame: i64) {
+    for (aframe, kind, slot, desc) in actions {
+        if *aframe != frame {
+            continue;
+        }
+        match *kind {
+            1 => engine.i_error(&format!("save action unimplemented (slot {slot})")),
+            2 => engine.i_error(&format!("load action unimplemented (slot {slot})")),
+            3 => {
+                if engine.gamestate == GS_LEVEL {
+                    engine.i_error("exitlevel action unimplemented (level play)");
+                }
+            }
+            _ => {}
+        }
+    }
 }
