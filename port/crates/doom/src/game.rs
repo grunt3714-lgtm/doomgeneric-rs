@@ -666,6 +666,37 @@ impl Engine {
         // testcontrols is false in the harness cases; no message is set.
     }
 
+    /// `G_PlayerReborn` (g_game.c:1072): arm a player with the starting
+    /// loadout. `P_SpawnPlayer` calls it when `playerstate == PST_REBORN`
+    /// (forced by `G_InitNew`), i.e. on the first level load. The C's
+    /// `memset(p, 0, sizeof(*p))` is mirrored by `Player::default()`; the
+    /// score fields survive the reset, then fist / pistol / 50 bullets /
+    /// maxammo are set.
+    pub fn g_player_reborn(&mut self, playernum: i32) {
+        let p = &mut self.players[playernum as usize];
+        let frags = p.frags;
+        let killcount = p.killcount;
+        let itemcount = p.itemcount;
+        let secretcount = p.secretcount;
+        *p = crate::game::Player::default();
+        p.frags = frags;
+        p.killcount = killcount;
+        p.itemcount = itemcount;
+        p.secretcount = secretcount;
+        // C: p->usedown = p->attackdown = true; usedown is not state-hashed.
+        p.attackdown = true;
+        p.playerstate = crate::game::PST_LIVE;
+        p.health = 100; // deh_initial_health
+        p.readyweapon = crate::info::WP_PISTOL;
+        p.pendingweapon = crate::info::WP_PISTOL;
+        p.weaponowned[crate::info::WP_FIST as usize] = 1;
+        p.weaponowned[crate::info::WP_PISTOL as usize] = 1;
+        p.ammo[crate::info::AM_CLIP as usize] = 50; // deh_initial_bullets
+        for i in 0..NUMAMMO {
+            p.maxammo[i] = crate::info::MAXAMMO[i];
+        }
+    }
+
     /// `G_DoReborn` (g_game.c): respawn a dead player. Single-player (the
     /// attract demos are never netgame) reloads the level from scratch.
     pub fn g_do_reborn(&mut self, _playernum: i32) {

@@ -675,6 +675,12 @@ impl Engine {
         if pidx >= MAXPLAYERS || !self.playeringame[pidx] {
             return None;
         }
+        // C P_SpawnPlayer (p_mobj.c:690): on the first level load the player
+        // is PST_REBORN (forced by G_InitNew), so arm the starting loadout
+        // (pistol / fist / 50 bullets / maxammo) before spawning the mobj.
+        if self.players[pidx].playerstate == crate::game::PST_REBORN {
+            self.g_player_reborn(pidx as i32);
+        }
         let x = (mt.x as i32) << 16;
         let y = (mt.y as i32) << 16;
         let mobj = self.p_spawn_mobj(x, y, ONFLOORZ, info::MT_PLAYER);
