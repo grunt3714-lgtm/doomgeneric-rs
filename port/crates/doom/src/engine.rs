@@ -659,10 +659,12 @@ impl Engine {
         }
         if std::env::var("DOOM1771_PRND").is_ok() {
             eprintln!(
-                "PRTLOAD map={} things={} prnd_total={}",
+                "PRTLOAD map={} things={} prnd_total={} lastlook={} ticsr={}",
                 map,
                 things.len(),
-                self.random.total
+                self.random.total,
+                self.random.lastlook,
+                self.random.ticsr
             );
         }
     }

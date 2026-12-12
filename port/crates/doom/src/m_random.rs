@@ -28,6 +28,10 @@ pub struct Random {
     pub prndindex: usize,
     /// task 1771 debug: non-wrapping P_Random call count (diagnostics only).
     pub total: i64,
+    /// task 1771 debug: P_SpawnMobj lastlook call count.
+    pub lastlook: i64,
+    /// task 1771 debug: P_SpawnMapThing tics-randomization call count.
+    pub ticsr: i64,
 }
 
 impl Random {

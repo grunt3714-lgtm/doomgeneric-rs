@@ -104,6 +104,7 @@ impl Engine {
         // C P_SpawnMobj (p_mobj.c:532): seed the player-scan cursor from
         // P_Random. lastlook is not state-hashed, but the call keeps
         // prndindex in lockstep with the reference for every spawned mobj.
+        self.random.lastlook += 1;
         t.lastlook = self.random.p_random() % (MAXPLAYERS as i32);
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
@@ -654,6 +655,7 @@ impl Engine {
         self.thinkers[mobj as usize].spawnpoint =
             [mt.x as i32, mt.y as i32, mt.angle as i32, mt.type_ as i32, mt.options as i32];
         if self.thinkers[mobj as usize].tics > 0 {
+            self.random.ticsr += 1;
             self.thinkers[mobj as usize].tics =
                 1 + self.random.p_random() % self.thinkers[mobj as usize].tics;
         }
