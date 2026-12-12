@@ -694,6 +694,13 @@ impl Engine {
         self.players[pidx].fixedcolormap = 0;
         self.players[pidx].viewheight = VIEWHEIGHT;
         self.p_setup_psprites(pidx as u32);
+        // P_SpawnPlayer (p_mobj.c:727): wake up the status bar and the
+        // heads-up text for the console player. ST_Start is rendering-only
+        // (the port's status bar is a later task and emits no state), so only
+        // HU_Start is wired here; HU_Drawer needs the widget tree it builds.
+        if pidx as i32 == self.consoleplayer {
+            self.hu_start();
+        }
         Some(mobj)
     }
 

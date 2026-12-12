@@ -174,13 +174,17 @@ impl Engine {
         if side == 2 {
             side = 0;
         }
-        if !self.p_cross_bsp_node(node.children[side as usize] as i16 as i32) {
+        // doomgeneric's node_t.children is `unsigned short`, so a child is
+        // zero-extended to int here (NOT sign-extended). Sign-extending would
+        // turn a subsector child like 0x80EB into a negative int, and
+        // `bspnum & ~NF_SUBSECTOR` would then yield a huge bogus index.
+        if !self.p_cross_bsp_node(node.children[side as usize] as i32) {
             return false;
         }
         if side == p_divline_side(self.t2x, self.t2y, &node_div) {
             return true;
         }
-        self.p_cross_bsp_node(node.children[(side ^ 1) as usize] as i16 as i32)
+        self.p_cross_bsp_node(node.children[(side ^ 1) as usize] as i32)
     }
 
     /// `P_CheckSight` (p_sight.c).

@@ -12,7 +12,7 @@
 use crate::game::*;
 use crate::hu::Hu;
 use crate::m_random::Random;
-use crate::p_maputl::{DivLine, Intercept};
+use crate::p_maputl::{DivLine, Intercept, MAXINTERCEPTS};
 use crate::p_setup::Level;
 use crate::sound::{Channel, MusicInfo, NUMMUSIC, SNDDEVICE_SB};
 use crate::stubs::*;
@@ -541,7 +541,10 @@ impl Engine {
             sector_thinglist: Vec::new(),
             validcount: 1,
             onground: false,
-            intercepts: Vec::new(),
+            // vanilla's static `intercept_t intercepts[MAXINTERCEPTS]` is always
+            // allocated and zero-initialised; PIT_Add*Intercepts index into it
+            // directly, so pre-fill it here rather than leaving it empty.
+            intercepts: vec![Intercept::default(); MAXINTERCEPTS],
             intercept_p: 0,
             trace: DivLine::default(),
             earlyout: false,

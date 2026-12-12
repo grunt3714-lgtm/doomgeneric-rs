@@ -631,6 +631,22 @@ impl Engine {
             self.gamemap,
             self.gamemode == crate::stubs::MODE_COMMERCIAL,
         );
+        if std::env::var("DOOM1771_DEBUG").is_ok() {
+            if let Some(l) = self.level.as_ref() {
+                eprintln!(
+                    "DBG load_level ep={} map={} lump={} nodes={} subsectors={} segs={} lines={} sectors={} things={}",
+                    self.gameepisode,
+                    self.gamemap,
+                    l.lumpname,
+                    l.nodes.len(),
+                    l.subsectors.len(),
+                    l.segs.len(),
+                    l.lines.len(),
+                    l.sectors.len(),
+                    l.things.len()
+                );
+            }
+        }
 
         self.displayplayer = self.consoleplayer; // view the guy you are playing
         self.gameaction = GA_NOTHING;
