@@ -664,7 +664,10 @@ impl Engine {
             self.totalitems += 1;
         }
         self.thinkers[mobj as usize].angle = (ANG45 as i32).wrapping_mul(mt.angle as i32 / 45);
-        if mt.options & 1 != 0 {
+        // C P_SpawnMapThing (p_mobj.c:834): MTF_AMBUSH is bit 3 (doomdef.h:82),
+        // not bit 0 (MTF_EASY, a skill bit). Checking the wrong bit set
+        // MF_AMBUSH on easy-skill things and missed real ambush things.
+        if mt.options & 8 != 0 {
             self.thinkers[mobj as usize].flags |= MF_AMBUSH;
         }
         Some(mobj)
