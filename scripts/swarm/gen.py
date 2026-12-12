@@ -278,8 +278,11 @@ def main():
         sys.exit("usage: gen.py {%s} [COUNT]" % "|".join(GEN))
     cat = sys.argv[1]
     count = DEFAULT_COUNT[cat]
-    if (os.environ.get("SWARM_CASES") or "").isdigit():
-        count = int(os.environ["SWARM_CASES"])      # the board's case count
+    board = os.environ.get("SWARM_CASES_COUNT")
+    if board and board.isdigit():
+        count = int(board)                          # the board's case count
+    elif (os.environ.get("SWARM_CASES") or "").isdigit():
+        count = int(os.environ["SWARM_CASES"])
     if len(sys.argv) == 3:
         count = int(sys.argv[2])
     seed = os.environ.get("SWARM_SEED", "1")
