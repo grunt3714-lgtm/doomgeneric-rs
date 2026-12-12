@@ -85,15 +85,19 @@ def main():
     binary = build.reference() if side == "ref" else build.port()
     scratch = tempfile.mkdtemp(prefix="doomrun-", dir=build.scratch_root())
     hung = []
+    ran = 0
     try:
         for name in sorted(os.listdir(cases)):
             if not name.endswith(".case"):
                 continue
+            ran += 1
             if not run_one(binary, os.path.join(cases, name),
                            os.path.join(out, name + ".out"), KEEP[filt], scratch):
                 hung.append(name)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    if ran == 0:
+        sys.exit("run.py: no *.case files in %s; run the generator first" % cases)
     # The reference never hangs on generated cases; if it does, that is a
     # fault of the generator (the project's), not of the PR: fail loudly.
     if side == "ref" and hung:
