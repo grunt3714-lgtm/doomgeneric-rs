@@ -5,3 +5,9 @@ __pycache__/
 cases/
 out-ref/
 out-port/
+
+# task 1771 local debug artifacts
+.dbg/
+.dbg-cases/
+.refdbg/
+test-demo.sh
