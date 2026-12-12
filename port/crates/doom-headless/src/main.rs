@@ -673,6 +673,24 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
         run_actions(&mut plat, &engine, &case.actions, frame);
         engine.doomgeneric_tick(&mut plat);
         plat.line(format!("S {} {:016x}\n", frame, state_hash(&engine)));
+        if std::env::var("DOOM1771_DEBUG").is_ok() {
+            if let Ok(range) = std::env::var("DOOM1771_RANGE") {
+                let (a, b) = range.split_once('-').unwrap_or(("0", "0"));
+                let (a, b) = (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(0));
+                if frame >= a && frame <= b {
+                    let p = &engine.players[engine.consoleplayer as usize];
+                    eprintln!(
+                        "DBG f={frame} gs={} ga={} lt={} gt={} sk={} ep={} map={} prnd={} rnd={} pst={} hp={} mobj={} nsec={} net={} netdemo={} longtics={}",
+                        engine.gamestate, engine.gameaction, engine.leveltime, engine.gametic,
+                        engine.gameskill, engine.gameepisode, engine.gamemap,
+                        engine.random.prndindex, engine.random.rndindex,
+                        p.playerstate, p.health,
+                        engine.thinkers.iter().filter(|t| t.is_mobj).count(),
+                        engine.numsectors, engine.netgame, engine.netdemo, engine.longtics
+                    );
+                }
+            }
+        }
     }
 
     finish(&mut plat, &engine, ".");

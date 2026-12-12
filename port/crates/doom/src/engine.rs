@@ -1037,6 +1037,33 @@ impl Engine {
         if self.video.screenvisible {
             self.d_display(plat);
         }
+        self.sync_sector_state();
+    }
+
+    /// Mirror the loaded level's sectors into the state-hash view
+    /// (`Engine::sectors` / `Engine::numsectors`), the way the C's global
+    /// `sectors`/`numsectors` **are** the live map sectors. The gameplay code
+    /// mutates `Level::sectors`; the state hash reads these Engine fields, so
+    /// refresh them once per frame after the tics run. `numsectors` is 0 at the
+    /// title screen (no level loaded), matching the C.
+    fn sync_sector_state(&mut self) {
+        let view: Vec<Sector> = match self.level.as_ref() {
+            Some(lvl) => lvl
+                .sectors
+                .iter()
+                .map(|s| Sector {
+                    floorheight: s.floorheight,
+                    ceilingheight: s.ceilingheight,
+                    lightlevel: s.lightlevel as i32,
+                    special: s.special as i32,
+                    floorpic: s.floorpic as i32,
+                    ceilingpic: s.ceilingpic as i32,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.numsectors = view.len() as i32;
+        self.sectors = view;
     }
 
     /// `D_Display` (d_main.c:169), title path: no wipe (gamestate equals
