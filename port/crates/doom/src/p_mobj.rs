@@ -740,6 +740,9 @@ impl Engine {
     /// Vec); it does not affect a single mobj's stepping, only the relative
     /// order of independent thinkers within one tic.
     pub fn p_ticker(&mut self) {
+        if std::env::var("DOOM1771_PRND").is_ok() {
+            eprintln!("PRTTICK total={} leveltime={}", self.random.total, self.leveltime);
+        }
         self.leveltime += 1;
         self.p_respawn_specials();
         for i in 0..crate::game::MAXPLAYERS {
