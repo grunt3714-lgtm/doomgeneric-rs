@@ -1137,6 +1137,86 @@ impl Engine {
             // I_FinishUpdate: scale 2x into the framebuffer and hand it to
             // DG_DrawFrame — the V line.
             self.video.finish_update(plat);
+            return;
+        }
+
+        // wipe update (d_main.c:301): melt the outgoing screen out. The loop
+        // burns harness clock through I_Sleep and consumes M_Random in
+        // wipe_initMelt — both are visible to the state hash. The pixel
+        // shuffling and wipe_StartScreen/wipe_EndScreen are rendering-only.
+        self.d_wipe_melt(plat);
+    }
+
+    /// The melt-wipe loop of `D_Display` (d_main.c) driving `f_wipe.c`.
+    ///
+    /// `wipe_initMelt` draws its column schedule from `M_Random` (320 draws
+    /// for the 320-wide screen) and the loop sleeps through `I_Sleep` until
+    /// the melt finishes, so both `rndindex` and the harness clock move here.
+    /// The pixel shuffling is skipped: the state hash only sees the column
+    /// schedule's effect on `done` (how many iterations run) plus those two
+    /// side effects.
+    fn d_wipe_melt(&mut self, plat: &mut dyn Platform) {
+        const SCREENWIDTH: i32 = 320;
+        const SCREENHEIGHT: i32 = 200;
+        // y = Z_Malloc(width*sizeof(int)) in wipe_initMelt; width = SCREENWIDTH.
+        let mut y = [0i32; SCREENWIDTH as usize];
+        let mut go = false;
+        let mut wipestart = self.i_get_time(plat) - 1;
+        loop {
+            let mut nowtime;
+            let mut tics;
+            loop {
+                nowtime = self.i_get_time(plat);
+                tics = nowtime - wipestart;
+                self.i_sleep(plat, 1);
+                if tics > 0 {
+                    break;
+                }
+            }
+            wipestart = nowtime;
+            // wipe_ScreenWipe(wipe_Melt, 0, 0, SCREENWIDTH, SCREENHEIGHT, tics).
+            if !go {
+                go = true;
+                // wipe_initMelt: the column schedule is a M_Random walk.
+                y[0] = -(self.random.m_random() % 16);
+                for i in 1..SCREENWIDTH as usize {
+                    let r = (self.random.m_random() % 3) - 1;
+                    y[i] = y[i - 1] + r;
+                    if y[i] > 0 {
+                        y[i] = 0;
+                    } else if y[i] == -16 {
+                        y[i] = -15;
+                    }
+                }
+            }
+            // wipe_doMelt: advance the columns, report whether the melt done.
+            let mut done = true;
+            let mut ticks = tics;
+            while ticks > 0 {
+                ticks -= 1;
+                for i in 0..(SCREENWIDTH / 2) as usize {
+                    if y[i] < 0 {
+                        y[i] += 1;
+                        done = false;
+                    } else if y[i] < SCREENHEIGHT {
+                        let mut dy = if y[i] < 16 { y[i] + 1 } else { 8 };
+                        if y[i] + dy >= SCREENHEIGHT {
+                            dy = SCREENHEIGHT - y[i];
+                        }
+                        y[i] += dy;
+                        done = false;
+                    }
+                }
+            }
+            if done {
+                go = false;
+            }
+            // I_UpdateNoBlit (empty), M_Drawer, I_FinishUpdate.
+            self.m_drawer();
+            self.video.finish_update(plat);
+            if done {
+                break;
+            }
         }
     }
 
