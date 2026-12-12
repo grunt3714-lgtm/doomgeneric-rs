@@ -303,7 +303,9 @@ fn parse_run_case(text: &str) -> RunCase {
                     "up" => false,
                     _ => panic!("key direction"),
                 };
-                let code: u32 = it.next().expect("key code").parse().expect("key code");
+                // harness.c: `(unsigned char) strtol(code, NULL, 0)` — base 0 so the
+                // generator's 0x-hex codes parse (decimal .parse() panicked on "0xc0").
+                let code = strtoll(it.next().expect("key code"));
                 case.keys.push((frame, pressed, code as u8));
             }
             "save" => {
