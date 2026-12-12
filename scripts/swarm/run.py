@@ -102,6 +102,14 @@ def main():
         shutil.rmtree(scratch, ignore_errors=True)
     if ran == 0:
         sys.exit("run.py: no *.case files in %s; run the generator first" % cases)
+    # Every case must leave an output file behind, on both sides; a case with
+    # no output would otherwise pass silently and surface only as a missing
+    # trace in the verifier. Fail loudly and name the cases.
+    missing = [name for name in sorted(os.listdir(cases))
+               if name.endswith(".case")
+               and not os.path.exists(os.path.join(out, name + ".out"))]
+    if missing:
+        sys.exit("run.py: no %s output for %s in %s" % (side, " ".join(missing), out))
     # The reference never hangs on generated cases; if it does, that is a
     # fault of the generator (the project's), not of the PR: fail loudly.
     if side == "ref" and hung:
