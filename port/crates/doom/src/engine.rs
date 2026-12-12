@@ -657,6 +657,14 @@ impl Engine {
         for mt in &things {
             self.p_spawn_map_thing(mt);
         }
+        if std::env::var("DOOM1771_PRND").is_ok() {
+            eprintln!(
+                "PRTLOAD map={} things={} prnd_total={}",
+                map,
+                things.len(),
+                self.random.total
+            );
+        }
     }
 
     /// The boot sequence, in the C's order. Every step that is silent at the

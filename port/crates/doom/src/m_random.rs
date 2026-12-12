@@ -26,6 +26,8 @@ const RNDTABLE: [u8; 256] = [
 pub struct Random {
     pub rndindex: usize,
     pub prndindex: usize,
+    /// task 1771 debug: non-wrapping P_Random call count (diagnostics only).
+    pub total: i64,
 }
 
 impl Random {
@@ -36,6 +38,7 @@ impl Random {
     /// `P_Random`: the playsim's generator.
     pub fn p_random(&mut self) -> i32 {
         self.prndindex = (self.prndindex + 1) & 0xff;
+        self.total += 1;
         RNDTABLE[self.prndindex] as i32
     }
 
