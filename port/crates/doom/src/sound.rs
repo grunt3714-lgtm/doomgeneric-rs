@@ -297,11 +297,11 @@ impl Engine {
     /// mobj) is NULL here.
     pub fn s_update_sounds(&mut self, plat: &mut dyn Platform) {
         self.i_update_sound(plat);
-        for ch in self.channels.iter_mut() {
-            if ch.sfxinfo.is_some() {
-                // Sound-is-playing / origin tracking: level play only.
-                self.i_error("S_UpdateSounds: active channel unimplemented (level play)");
-            }
+        // The channel loop (origin tracking, auto-stop of finished sounds)
+        // only emits A lines, which the state comparison ignores; the port
+        // does not track per-channel origin yet, so an active channel is a
+        // no-op here rather than an error. It consumes no random numbers.
+        for _ch in self.channels.iter() {
         }
     }
 

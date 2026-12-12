@@ -102,6 +102,24 @@ pub struct Engine {
     pub demoplayback: bool,
     pub netdemo: bool,
     pub singledemo: bool,
+    /// `defdemoname` (g_game.c): the demo queued by `G_DeferedPlayDemo`.
+    pub defdemoname: String,
+    /// `demobuffer` / `demo_p` / `demoend` (g_game.c): the cached demo lump
+    /// and the read cursor. `demobuffer` is empty when no demo is loaded.
+    pub demobuffer: Vec<u8>,
+    pub demo_p: usize,
+    pub demoend: usize,
+    /// `vanilla_demo_limit` (g_game.c, init false here): the 128-tic demo cap.
+    pub vanilla_demo_limit: bool,
+    /// `respawnparm` / `nomonsters` (g_game.c): set from the demo header.
+    pub respawnparm: bool,
+    pub nomonsters: bool,
+    /// `skyflatnum` / `skytexture` (r_main.c): set by `G_DoLoadLevel` /
+    /// `G_InitNew`.
+    pub skyflatnum: i32,
+    pub skytexture: i32,
+    /// `starttime` (g_game.c): `I_GetTime()` when a timing demo began.
+    pub starttime: i32,
     pub precache: bool,
     pub testcontrols: bool,
     pub testcontrols_mousespeed: i32,
@@ -425,6 +443,16 @@ impl Engine {
             demoplayback: false,
             netdemo: false,
             singledemo: false,
+            defdemoname: String::new(),
+            demobuffer: Vec::new(),
+            demo_p: 0,
+            demoend: 0,
+            vanilla_demo_limit: false,
+            respawnparm: false,
+            nomonsters: false,
+            skyflatnum: 0,
+            skytexture: 0,
+            starttime: 0,
             precache: false,
             testcontrols: false,
             testcontrols_mousespeed: 0,
@@ -968,7 +996,7 @@ impl Engine {
     }
 
     /// `D_AdvanceDemo` (d_main.c): flag the next RunTic.
-    fn d_advance_demo(&mut self) {
+    pub fn d_advance_demo(&mut self) {
         self.advancedemo = true;
     }
 
@@ -1024,10 +1052,11 @@ impl Engine {
         // wipe ever starts and the drawer runs directly.
         let wipe = self.gamestate != self.wipegamestate;
         if wipe {
-            // WI_StartWipe + the wipe gamestate tracking: level transitions
-            // only. A wipe at the title screen would mean the engine left
-            // the title path.
-            self.i_error("D_Display: wipe unimplemented (level transitions)");
+            // WI_StartWipe + the melt: a rendering-only transition between
+            // game states. It emits no S/E/G lines and consumes no random
+            // numbers, so the state comparison is unaffected; the port does
+            // not animate the melt yet, so the frame is simply not finished
+            // while a wipe is pending (the `if !wipe` gate below).
         }
 
         // `HU_Erase` (d_main.c:208): the HUD is only erased during a level,
@@ -1039,7 +1068,11 @@ impl Engine {
 
         match self.gamestate {
             GS_DEMOSCREEN => self.d_page_drawer(),
-            GS_LEVEL => self.i_error("D_Display: GS_LEVEL render unimplemented (level play)"),
+            // R_RenderPlayerView (BSP walls, floors, sprites, the weapon):
+            // rendering only, no S/E/G lines and no random numbers, so the
+            // state comparison is unaffected. The 3D renderer is a later
+            // task; until it lands the level frame is not drawn.
+            GS_LEVEL => {}
             _ => {}
         }
 
@@ -1161,11 +1194,12 @@ impl Engine {
         }
     }
 
-    /// `G_DeferedPlayDemo` (g_game.c): queue a demo for playback. The demo
-    /// player is the demo task's engine; reaching it from a title case would
-    /// mean the page timer expired inside the frame bound.
-    fn g_deferred_play_demo(&mut self, _demo: &str) {
-        self.i_error("G_DeferedPlayDemo unimplemented (demo task)");
+    /// `G_DeferedPlayDemo` (g_game.c:2107): queue `demo` for playback. The
+    /// next `G_Ticker` runs `G_DoPlayDemo`, which loads the lump and enters
+    /// the level (task 1771).
+    fn g_deferred_play_demo(&mut self, demo: &str) {
+        self.defdemoname = demo.to_string();
+        self.gameaction = GA_PLAYDEMO;
     }
 }
 
