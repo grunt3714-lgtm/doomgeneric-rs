@@ -655,6 +655,17 @@ impl Engine {
         // self.level, so keep it installed and iterate over a copy.
         let things = self.level.as_ref().unwrap().things.clone();
         for mt in &things {
+            // P_LoadThings (p_setup.c:349): in a non-commercial game the
+            // doom-II-era monsters are not present in the map, and doomgeneric
+            // stops the ENTIRE thing loop at the first such thing (a `break`,
+            // not a `continue`), so nothing after it ever spawns. Mirror that
+            // exactly; `commercial` here is (gamemode == MODE_COMMERCIAL), so
+            // `!commercial` is the C's `gamemode != commercial`.
+            if !commercial
+                && matches!(mt.type_, 64 | 65 | 66 | 67 | 68 | 69 | 71 | 84 | 88 | 89)
+            {
+                break;
+            }
             self.p_spawn_map_thing(mt);
         }
         if std::env::var("DOOM1771_PRND").is_ok() {
