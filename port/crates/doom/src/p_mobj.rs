@@ -699,6 +699,11 @@ impl Engine {
         if mt.type_ > 1 {
             self.thinkers[mobj as usize].flags |= ((mt.type_ - 1) as i32) << MF_TRANSSHIFT;
         }
+        // C P_SpawnPlayer (p_mobj.c:698): the player mobj faces the start
+        // thing's angle. (Was missing -> player angle stayed 0 instead of
+        // ANG45*(angle/45); the mobj[344].angle frame-342 divergence.)
+        self.thinkers[mobj as usize].angle =
+            (ANG45 as i32).wrapping_mul(mt.angle as i32 / 45);
         self.thinkers[mobj as usize].player = Some(pidx as u32);
         self.players[pidx].health = self.thinkers[mobj as usize].health;
         self.thinkers[mobj as usize].health = self.players[pidx].health;

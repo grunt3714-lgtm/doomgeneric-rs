@@ -356,47 +356,84 @@ impl Engine {
     pub fn p_look_for_players(&mut self, actor: u32, allaround: bool) -> bool {
         let ai = actor as usize;
         let mut c = 0;
-        let stop = (self.lastlook - 1) & 3;
+        // C P_LookForPlayers (p_enemy.c:487): walks the Mobj's OWN lastlook
+        // cursor (mutated in place), body-first with the for-update running at
+        // the end of EVERY iteration (a `continue` still increments). The
+        // 180-degree band check is an UNSIGNED angle_t comparison:
+        // an in (ANG90, ANG270) is "behind". (An earlier port version used the
+        // engine-global cursor and a signed i32 band check, which treated
+        // angles >= 0x80000000 as "in front" and made monsters spot players
+        // behind them -- the mobj[8] frame-342 divergence.)
+        let stop = (self.thinkers[ai].lastlook - 1) & 3;
         loop {
-            self.lastlook = (self.lastlook + 1) & 3;
-            if !self.playeringame[self.lastlook as usize] {
-                continue;
-            }
-            c += 1;
-            if c == 3 || self.lastlook == stop {
-                return false;
-            }
-            let p = self.lastlook as usize;
-            if self.players[p].health <= 0 {
-                continue;
-            }
-            let mo = match self.players[p].mo {
-                Some(m) => m as u32,
-                None => continue,
-            };
-            if !self.p_check_sight(actor, mo) {
-                continue;
-            }
-            if !allaround {
-                let an = point_to_angle2(
-                    self.thinkers[ai].x,
-                    self.thinkers[ai].y,
-                    self.thinkers[mo as usize].x,
-                    self.thinkers[mo as usize].y,
-                ) as i32;
-                let an = an.wrapping_sub(self.thinkers[ai].angle);
-                if an > ANG90 as i32 && an < ANG270 as i32 {
-                    let dist = p_aprox_distance(
-                        self.thinkers[mo as usize].x.wrapping_sub(self.thinkers[ai].x),
-                        self.thinkers[mo as usize].y.wrapping_sub(self.thinkers[ai].y),
-                    );
-                    if dist > MELEERANGE {
-                        continue;
+            let p = self.thinkers[ai].lastlook as usize;
+            if self.playeringame[p] {
+                c += 1;
+                if c == 3 || self.thinkers[ai].lastlook == stop {
+                    return false;
+                }
+                if self.players[p].health > 0 {
+                    if let Some(m) = self.players[p].mo {
+                        let mo = m as u32;
+                        let sight = self.p_check_sight(actor, mo);
+                        if std::env::var("DOOM1771_LOOK").is_ok() {
+                            eprintln!(
+                                "LK port sight={} mlastlook={} allaround={}",
+                                sight,
+                                self.thinkers[ai].lastlook,
+                                allaround
+                            );
+                        }
+                        if sight {
+                            let mut skip = false;
+                            if !allaround {
+                                let an = point_to_angle2(
+                                    self.thinkers[ai].x,
+                                    self.thinkers[ai].y,
+                                    self.thinkers[mo as usize].x,
+                                    self.thinkers[mo as usize].y,
+                                )
+                                .wrapping_sub(self.thinkers[ai].angle as u32);
+                                if std::env::var("DOOM1771_LOOK").is_ok() {
+                                    eprintln!(
+                                        "LK port an={} actorangle={}",
+                                        an,
+                                        self.thinkers[ai].angle
+                                    );
+                                }
+                                if an > ANG90 && an < ANG270 {
+                                    let dist = p_aprox_distance(
+                                        self.thinkers[mo as usize].x
+                                            .wrapping_sub(self.thinkers[ai].x),
+                                        self.thinkers[mo as usize].y
+                                            .wrapping_sub(self.thinkers[ai].y),
+                                    );
+                                    if std::env::var("DOOM1771_LOOK").is_ok() {
+                                        eprintln!(
+                                            "LK port behind dist={} -> {}",
+                                            dist,
+                                            if dist > MELEERANGE { "skip" } else { "react" }
+                                        );
+                                    }
+                                    // if real close, react anyway
+                                    skip = dist > MELEERANGE;
+                                }
+                            }
+                            if !skip {
+                                if std::env::var("DOOM1771_LOOK").is_ok() {
+                                    eprintln!(
+                                        "LK port TARGET mlastlook={}",
+                                        self.thinkers[ai].lastlook
+                                    );
+                                }
+                                self.thinkers[ai].target = Some(mo);
+                                return true;
+                            }
+                        }
                     }
                 }
             }
-            self.thinkers[ai].target = Some(mo);
-            return true;
+            self.thinkers[ai].lastlook = (self.thinkers[ai].lastlook + 1) & 3;
         }
     }
 
