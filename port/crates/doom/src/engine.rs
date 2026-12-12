@@ -95,6 +95,10 @@ pub struct Engine {
     pub totalkills: i32,
     pub totalitems: i32,
     pub totalsecret: i32,
+    /// `numlinespecials` / `linespeciallist` (p_spec.c): linedefs with
+    /// special 48 (firstcol scroll+), collected by `P_SpawnSpecials`.
+    pub numlinespecials: i32,
+    pub linespeciallist: Vec<usize>,
     pub demoname: String,
     pub demorecording: bool,
     pub longtics: bool,
@@ -436,6 +440,8 @@ impl Engine {
             totalkills: 0,
             totalitems: 0,
             totalsecret: 0,
+            numlinespecials: 0,
+            linespeciallist: Vec::new(),
             demoname: String::new(),
             demorecording: false,
             longtics: false,
@@ -689,6 +695,11 @@ impl Engine {
                 self.random.ticsr
             );
         }
+        // P_SetupLevel (p_setup.c:827-829): clear the special respawn que,
+        // then set up world state (sector/line specials).
+        self.iquehead = 0;
+        self.iquetail = 0;
+        self.p_spawn_specials();
     }
 
     /// The boot sequence, in the C's order. Every step that is silent at the

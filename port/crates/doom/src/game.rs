@@ -220,6 +220,23 @@ pub struct Thinker {
     pub bnext: Option<u32>,
     /// `mo->bprev - thinkers` (None = NULL).
     pub bprev: Option<u32>,
+    // ---- specials thinker (p_spec.c / p_lights.c / ...) ----
+    /// Specials thinker kind (1 = lightflash, 2 = strobe, 3 = glow,
+    /// 4 = fireflicker; doors/plats/floors/ceilings to follow). `None` =
+    /// not a specials thinker. Specials thinkers are never state-hashed
+    /// (the hash only walks `P_MobjThinker` thinkers); their hashed effect
+    /// is through `sector.lightlevel` / `sector.special`.
+    pub spec: Option<i32>,
+    /// Sector index (into `level.sectors`) the specials thinker acts on.
+    pub spec_sector: Option<usize>,
+    /// Shared light-specials data: min/max lightlevel, countdown, strobe
+    /// dark/bright durations, glow direction.
+    pub spec_minlight: i32,
+    pub spec_maxlight: i32,
+    pub spec_count: i32,
+    pub spec_darktime: i32,
+    pub spec_brighttime: i32,
+    pub spec_direction: i32,
 }
 
 /// One sector as the state hash reads it. `numsectors` is 0 at the title.
