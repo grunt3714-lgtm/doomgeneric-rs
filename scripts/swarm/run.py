@@ -69,7 +69,7 @@ def run_one(binary, case_path, out_path, keep, scratch):
             lines = [l for l in lines if l.split(" ", 1)[0] in keep]
     with open(out_path, "w", encoding="latin-1") as f:
         f.write("\n".join(lines) + "\n")
-    return rc is not None
+    return rc
 
 
 def main():
@@ -85,15 +85,19 @@ def main():
     binary = build.reference() if side == "ref" else build.port()
     scratch = tempfile.mkdtemp(prefix="doomrun-", dir=build.scratch_root())
     hung = []
+    broken = []
     ran = 0
     try:
         for name in sorted(os.listdir(cases)):
             if not name.endswith(".case"):
                 continue
             ran += 1
-            if not run_one(binary, os.path.join(cases, name),
-                           os.path.join(out, name + ".out"), KEEP[filt], scratch):
+            rc = run_one(binary, os.path.join(cases, name),
+                         os.path.join(out, name + ".out"), KEEP[filt], scratch)
+            if rc is None:
                 hung.append(name)
+            elif rc == 3 and side == "ref":
+                broken.append(name)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if ran == 0:
@@ -102,6 +106,11 @@ def main():
     # fault of the generator (the project's), not of the PR: fail loudly.
     if side == "ref" and hung:
         sys.exit("run.py: the C reference timed out on " + " ".join(hung))
+    # The reference implements every mode, so exit code 3 from it means the
+    # binary is wrong; both sides printing "unimplemented" would match
+    # vacuously, so fail loudly instead of passing.
+    if broken:
+        sys.exit("run.py: the C reference reported unimplemented on " + " ".join(broken))
 
 
 if __name__ == "__main__":
