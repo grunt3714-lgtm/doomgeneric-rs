@@ -101,6 +101,10 @@ impl Engine {
             // gameskill != sk_nightmare
             t.reactiontime = info.reactiontime;
         }
+        // C P_SpawnMobj (p_mobj.c:532): seed the player-scan cursor from
+        // P_Random. lastlook is not state-hashed, but the call keeps
+        // prndindex in lockstep with the reference for every spawned mobj.
+        t.lastlook = self.random.p_random() % (MAXPLAYERS as i32);
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
         t.tics = st.tics;

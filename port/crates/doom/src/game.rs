@@ -188,6 +188,10 @@ pub struct Thinker {
     pub reactiontime: i32,
     pub threshold: i32,
     // ---- full mobj_t fields (p_mobj.h); not read by the state hash ----
+    /// `mo->lastlook` (p_mobj.h): player-scan cursor, seeded from `P_Random`
+    /// by `P_SpawnMobj`. Not hashed, but the `P_Random` call keeps
+    /// `prndindex` in lockstep with the reference for every spawned mobj.
+    pub lastlook: i32,
     /// `mo->radius` (fixed_t).
     pub radius: i32,
     /// `mo->height` (fixed_t).
