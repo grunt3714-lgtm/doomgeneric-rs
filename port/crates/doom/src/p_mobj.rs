@@ -659,6 +659,9 @@ impl Engine {
             self.thinkers[mobj as usize].tics =
                 1 + self.random.p_random() % self.thinkers[mobj as usize].tics;
         }
+        if std::env::var("DOOM1771_TH2").is_ok() {
+            eprintln!("THSPAWN2 i={} tics={}", i, self.thinkers[mobj as usize].tics);
+        }
         if MOBJINFO[i as usize].flags & MF_COUNTKILL != 0 {
             self.totalkills += 1;
         }
