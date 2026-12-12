@@ -102,10 +102,41 @@ def guard_test():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def finale_naming_test():
+    """The diff-finale fault class: the generator names each case
+    finale-NNN.case and the reference side writes exactly one
+    <case>.case.out per case, holding a real trace."""
+    tmp = tempfile.mkdtemp(prefix="regress-finale-", dir=build.scratch_root())
+    try:
+        cases = os.path.join(tmp, "cases")
+        env = dict(os.environ, SWARM_SEED="finale-naming", SWARM_OUT=cases)
+        subprocess.check_call([sys.executable, os.path.join(SWARM, "gen.py"), "finale", "2"], env=env)
+        names = sorted(os.listdir(cases))
+        want = ["finale-000.case", "finale-001.case"]
+        if names != want:
+            return "the generator named the cases %s, expected %s" % (" ".join(names), " ".join(want))
+        env["SWARM_CASES"] = cases
+        env["SWARM_OUT"] = os.path.join(tmp, "out")
+        try:
+            subprocess.check_call([sys.executable, os.path.join(SWARM, "run.py"), "ref", "all"],
+                                  env=env, stdout=sys.stderr)
+        except subprocess.CalledProcessError as e:
+            return "the reference side failed on the generated cases: %s" % e
+        for name in want:
+            path = os.path.join(tmp, "out", name + ".out")
+            if not os.path.exists(path):
+                return "the reference wrote no %s.out" % name
+            if os.path.getsize(path) == 0:
+                return "the reference left %s.out empty" % name
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     claimed = supported()
     unknown = sorted(claimed - {l[0] for l in LABELS})
-    print("1..%d" % (len(LABELS) + 2))
+    print("1..%d" % (len(LABELS) + 3))
     n = 1
     if unknown:
         print("not ok 1 - port/SUPPORTED names only known categories # unknown: %s" % " ".join(unknown))
@@ -148,6 +179,12 @@ def main():
         print("ok %d - run.py fails when a case has no output file" % n)
     else:
         print("not ok %d - run.py fails when a case has no output file # %s" % (n, err))
+    n += 1
+    err = finale_naming_test()
+    if err is None:
+        print("ok %d - finale cases are named finale-NNN.case and the reference writes <case>.case.out" % n)
+    else:
+        print("not ok %d - finale cases are named finale-NNN.case and the reference writes <case>.case.out # %s" % (n, err))
 
 
 if __name__ == "__main__":
