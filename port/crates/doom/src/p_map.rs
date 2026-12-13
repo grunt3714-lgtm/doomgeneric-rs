@@ -320,8 +320,8 @@ impl Engine {
             }
         }
         self.p_unset_thing_position(thing);
-        let oldx = x;
-        let oldy = y;
+        let oldx = self.thinkers[thing as usize].x;
+        let oldy = self.thinkers[thing as usize].y;
         self.thinkers[thing as usize].floorz = self.tmfloorz;
         self.thinkers[thing as usize].ceilingz = self.tmceilingz;
         self.thinkers[thing as usize].x = x;
