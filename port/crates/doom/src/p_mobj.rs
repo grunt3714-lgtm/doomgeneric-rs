@@ -837,6 +837,12 @@ mod tests {
             path.to_str().unwrap().to_string(),
         ]);
         eng.wads.add_file(path.to_str().unwrap()).expect("add iwad");
+        // HU_Init (d_main.c:1778) caches the STCFN font at boot, before any
+        // level loads. The C's P_SpawnPlayer calls HU_Start (p_mobj.c:729),
+        // whose widget init reads that font, so a direct load_level that
+        // spawns a player needs the font present; this fixture skips the
+        // title-screen boot, so init the HU here.
+        eng.hu_init();
         eng.playeringame[0] = true;
         eng.gameskill = 3; // sk_medium: P_SpawnMapThing's skill bit needs >=1
         eng.load_level(1, 1, false);
