@@ -335,6 +335,22 @@ impl Engine {
     /// `P_ZMovement` (p_mobj.c).
     pub fn p_z_movement(&mut self, mobj: u32) {
         let i = mobj as usize;
+        if std::env::var_os("DOOM1771_ZM").is_some() {
+            if let Some(p) = self.thinkers[i].player {
+                let pi = p as usize;
+                eprintln!(
+                    "ZM lt={} x={} y={} z={} floorz={} momz={} vh={} dvh={}",
+                    self.leveltime,
+                    self.thinkers[i].x,
+                    self.thinkers[i].y,
+                    self.thinkers[i].z,
+                    self.thinkers[i].floorz,
+                    self.thinkers[i].momz,
+                    self.players[pi].viewheight,
+                    self.players[pi].deltaviewheight
+                );
+            }
+        }
         if let Some(p) = self.thinkers[i].player {
             let pi = p as usize;
             if self.thinkers[i].z < self.thinkers[i].floorz {
