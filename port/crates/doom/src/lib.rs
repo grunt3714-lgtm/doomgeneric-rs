@@ -33,6 +33,7 @@ pub mod p_inter;
 pub mod p_pspr;
 pub mod p_spec;
 pub mod p_sight;
+pub mod r_data;
 pub mod r_main;
 pub mod tables;
 pub mod tables_math;
