@@ -155,6 +155,22 @@ impl Engine {
     /// `P_MobjThinker` (p_mobj.c): the per-tic thing update.
     pub fn p_mobj_thinker(&mut self, mobj: u32) {
         let i = mobj as usize;
+        if std::env::var_os("DOOM1771_ZMT").is_some() {
+            if let Some(_p) = self.thinkers[i].player {
+                eprintln!(
+                    "ZMT lt={} x={} y={} z={} floorz={} momz={} momx={} momy={} sub={:?}",
+                    self.leveltime,
+                    self.thinkers[i].x,
+                    self.thinkers[i].y,
+                    self.thinkers[i].z,
+                    self.thinkers[i].floorz,
+                    self.thinkers[i].momz,
+                    self.thinkers[i].momx,
+                    self.thinkers[i].momy,
+                    self.thinkers[i].subsector
+                );
+            }
+        }
         if self.thinkers[i].momx != 0
             || self.thinkers[i].momy != 0
             || self.thinkers[i].flags & MF_SKULLFLY != 0
