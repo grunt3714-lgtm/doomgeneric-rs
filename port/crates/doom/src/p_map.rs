@@ -182,47 +182,75 @@ impl Engine {
 
     /// `PIT_CheckThing` (p_map.c).
     pub(crate) fn pit_check_thing(&mut self, thing: u32) -> bool {
+        let tmthing = self.tmthing.unwrap();
+        let tmflags = self.tmflags;
         let flags = self.thinkers[thing as usize].flags;
         if flags & (info::MF_SOLID | info::MF_SPECIAL | info::MF_SHOOTABLE) == 0 {
             return true;
         }
-        let blockdist = self.thinkers[thing as usize].radius + self.thinkers[self.tmthing.unwrap() as usize].radius;
+        let blockdist = self.thinkers[thing as usize].radius + self.thinkers[tmthing as usize].radius;
         let dx = (self.thinkers[thing as usize].x).wrapping_sub(self.tmx);
         let dy = (self.thinkers[thing as usize].y).wrapping_sub(self.tmy);
         if dx.wrapping_abs() >= blockdist || dy.wrapping_abs() >= blockdist {
             return true;
         }
-        if thing == self.tmthing.unwrap() {
+        // Don't clip against self.
+        if thing == tmthing {
             return true;
         }
-        if flags & info::MF_SKULLFLY != 0 {
-            let info_idx = self.thinkers[thing as usize].type_ as usize;
-            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[info_idx].damage;
-            self.p_damage_mobj(thing, self.tmthing, self.tmthing, damage);
-            self.thinkers[thing as usize].flags &= !info::MF_SKULLFLY;
-            self.thinkers[thing as usize].momx = 0;
-            self.thinkers[thing as usize].momy = 0;
-            let spawn = info::MOBJINFO[info_idx].spawnstate as u16;
-            self.p_set_mobj_state(thing, spawn);
-            return false;
+        // Ref PIT_CheckThing checks the MOVER's flags (tmthing->flags) for the
+        // SKULLFLY / MISSILE branches, NOT the other thing's flags. Checking
+        // thing->flags here made a missile never take the missile branch, so it
+        // fell through to the MF_SOLID test and exploded against its own shooter.
+        if tmflags & info::MF_SKULLFLY != 0 {
+            let tm_info_idx = self.thinkers[tmthing as usize].type_ as usize;
+            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[tm_info_idx].damage;
+            self.p_damage_mobj(thing, Some(tmthing), Some(tmthing), damage);
+            self.thinkers[tmthing as usize].flags &= !info::MF_SKULLFLY;
+            self.thinkers[tmthing as usize].momx = 0;
+            self.thinkers[tmthing as usize].momy = 0;
+            self.thinkers[tmthing as usize].momz = 0;
+            let spawn = info::MOBJINFO[tm_info_idx].spawnstate as u16;
+            self.p_set_mobj_state(tmthing, spawn);
+            return false; // stop moving
         }
-        if flags & info::MF_MISSILE != 0 {
-            let zi = self.thinkers[thing as usize].z;
-            let hi = self.thinkers[thing as usize].height;
-            if zi > self.thinkers[thing as usize].z.wrapping_add(hi) {
-                return true;
+        if tmflags & info::MF_MISSILE != 0 {
+            let tm_z = self.thinkers[tmthing as usize].z;
+            let tm_height = self.thinkers[tmthing as usize].height;
+            // See if it went over / under.
+            if tm_z > self.thinkers[thing as usize].z.wrapping_add(self.thinkers[thing as usize].height) {
+                return true; // overhead
             }
-            if zi.wrapping_add(hi) < self.thinkers[thing as usize].z {
-                return true;
+            if tm_z.wrapping_add(tm_height) < self.thinkers[thing as usize].z {
+                return true; // underneath
             }
-            // target species check (deh_species_infighting) omitted: single-species.
-            if !self.p_mobj_info_shootable(self.thinkers[thing as usize].type_) {
+            let tm_target = self.thinkers[tmthing as usize].target;
+            if let Some(tt) = tm_target {
+                let target_type = self.thinkers[tt as usize].type_;
+                let thing_type = self.thinkers[thing as usize].type_;
+                if target_type == thing_type
+                    || (target_type == info::MT_KNIGHT as i32 && thing_type == info::MT_BRUISER as i32)
+                    || (target_type == info::MT_BRUISER as i32 && thing_type == info::MT_KNIGHT as i32)
+                {
+                    // Don't hit same species as originator.
+                    if thing == tt {
+                        return true;
+                    }
+                    // deh_species_infighting is false (no dehacked): explode, no damage.
+                    if thing_type != info::MT_PLAYER as i32 {
+                        return false;
+                    }
+                }
+            }
+            if flags & info::MF_SHOOTABLE == 0 {
+                // Didn't do any damage.
                 return flags & info::MF_SOLID == 0;
             }
-            let info_idx = self.thinkers[thing as usize].type_ as usize;
-            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[info_idx].damage;
-            let target = self.thinkers[thing as usize].target;
-            self.p_damage_mobj(thing, self.tmthing, target, damage);
+            // Damage / explode.
+            let tm_info_idx = self.thinkers[tmthing as usize].type_ as usize;
+            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[tm_info_idx].damage;
+            self.p_damage_mobj(thing, Some(tmthing), tm_target, damage);
+            // Don't traverse any more.
             return false;
         }
         if flags & info::MF_SPECIAL != 0 {
@@ -237,10 +265,6 @@ impl Engine {
             return solid == 0;
         }
         flags & info::MF_SOLID == 0
-    }
-
-    fn p_mobj_info_shootable(&self, type_: i32) -> bool {
-        info::MOBJINFO[type_ as usize].flags & info::MF_SHOOTABLE != 0
     }
 
     /// `P_CheckPosition` (p_map.c).
