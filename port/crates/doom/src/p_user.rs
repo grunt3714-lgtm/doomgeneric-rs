@@ -23,17 +23,28 @@ impl Engine {
             self.thinkers[mo as usize].momy.wrapping_add(fixed_mul(move_, finesine(angle)));
     }
 
-    /// `P_CalcHeight` (p_user.c): view height / bob / viewz.
+    /// `P_CalcHeight` (p_user.c:70): view height / bob / viewz.
+    ///
+    /// Mirrors the C exactly: `player->bob` is the RAW clamped bob (written
+    /// up top, before the NOMOMENTUM/onground branch), while the sine-adjusted
+    /// bob lives only in a local `bob` used for `viewz`. The port previously
+    /// reassigned the raw bob to the sine-adjusted value and wrote THAT into
+    /// `player->bob`, and never wrote it at all on the NOMOMENTUM branch.
     pub fn p_calc_height(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        let mut bob = fixed_mul(self.thinkers[mo as usize].momx, self.thinkers[mo as usize].momx)
+        // player->bob = FixedMul(mo->momx,mo->momx) + FixedMul(mo->momy,mo->momy);
+        // player->bob >>= 2; if (player->bob > MAXBOB) player->bob = MAXBOB;
+        let mut rawbob = fixed_mul(self.thinkers[mo as usize].momx, self.thinkers[mo as usize].momx)
             + fixed_mul(self.thinkers[mo as usize].momy, self.thinkers[mo as usize].momy);
-        bob >>= 2;
-        if bob > MAXBOB {
-            bob = MAXBOB;
+        rawbob >>= 2;
+        if rawbob > MAXBOB {
+            rawbob = MAXBOB;
         }
+        self.players[p].bob = rawbob;
         if self.players[p].cheats & CF_NOMOMENTUM != 0 || !self.onground {
+            // player->viewz = mo->z + VIEWHEIGHT; clamp to ceilingz-4*FRACUNIT;
+            // then overwritten with mo->z + viewheight.
             let mut viewz = self.thinkers[mo as usize].z + VIEWHEIGHT;
             if viewz > self.thinkers[mo as usize].ceilingz.wrapping_sub(4 * FRACUNIT) {
                 viewz = self.thinkers[mo as usize].ceilingz.wrapping_sub(4 * FRACUNIT);
@@ -43,19 +54,25 @@ impl Engine {
             return;
         }
         let angle = (FINEANGLES / 20 * self.leveltime) & FINEMASK;
-        bob = fixed_mul(bob / 2, finesine(angle));
+        // bob = FixedMul(player->bob/2, finesine[angle]);
+        let bob = fixed_mul(rawbob / 2, finesine(angle));
+        // move viewheight
         if self.players[p].playerstate == PST_LIVE {
             self.players[p].viewheight += self.players[p].deltaviewheight;
+            if self.players[p].viewheight > VIEWHEIGHT {
+                self.players[p].viewheight = VIEWHEIGHT;
+                self.players[p].deltaviewheight = 0;
+            }
+            if self.players[p].viewheight < VIEWHEIGHT / 2 {
+                self.players[p].viewheight = VIEWHEIGHT / 2;
+                if self.players[p].deltaviewheight <= 0 {
+                    self.players[p].deltaviewheight = 1;
+                }
+            }
             if self.players[p].deltaviewheight != 0 {
                 self.players[p].deltaviewheight += FRACUNIT / 4;
-                if self.players[p].viewheight > VIEWHEIGHT {
-                    self.players[p].viewheight = VIEWHEIGHT;
-                    self.players[p].deltaviewheight = 0;
-                } else if self.players[p].viewheight < VIEWHEIGHT / 2 {
-                    self.players[p].viewheight = VIEWHEIGHT / 2;
-                    if self.players[p].deltaviewheight < 0 {
-                        self.players[p].deltaviewheight = 0;
-                    }
+                if self.players[p].deltaviewheight == 0 {
+                    self.players[p].deltaviewheight = 1;
                 }
             }
         }
@@ -64,7 +81,6 @@ impl Engine {
             viewz = self.thinkers[mo as usize].ceilingz.wrapping_sub(4 * FRACUNIT);
         }
         self.players[p].viewz = viewz;
-        self.players[p].bob = bob;
     }
 
     /// `P_MovePlayer` (p_user.c).

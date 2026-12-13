@@ -739,20 +739,28 @@ impl Engine {
         self.player_class & 1 != 0 || self.gameskill == 1
     }
 
-    /// `P_Ticker` (g_game.c): advance `leveltime`, respawn dropped items,
-    /// think each player, then each mobj thinker.
+    /// `P_Ticker` (p_tick.c:123): think each player, then every thinker
+    /// (mobj and specials alike), respawn dropped items, and finally advance
+    /// `leveltime`.
     ///
-    /// The C walks the `thinking` linked list (newest-first); the port's
-    /// `thinkers` Vec is in insertion order, so the per-tic order differs from
-    /// the C's. This is a documented deviation (the state hash iterates the
-    /// Vec); it does not affect a single mobj's stepping, only the relative
-    /// order of independent thinkers within one tic.
+    /// The C walks the `thinkercap` list from `thinkercap.next` -- the head,
+    /// which is the oldest thinker since `P_AddThinker` appends at the tail
+    /// (`thinkercap.prev`) -- i.e. insertion order, the same order as the
+    /// port's `thinkers` Vec. Dead thinkers (`function == -1`) are unlinked
+    /// on their turn in the C; the port marks them dead by clearing
+    /// `is_mobj`/`spec` and skips them, which preserves the relative order
+    /// of the live thinkers.
     pub fn p_ticker(&mut self) {
         if std::env::var("DOOM1771_PRND").is_ok() {
             eprintln!("PRTTICK total={} leveltime={}", self.random.total, self.leveltime);
         }
-        self.leveltime += 1;
-        self.p_respawn_specials();
+        // P_Ticker (p_tick.c:123) order: P_PlayerThink (which calls
+        // P_CalcHeight, reading `leveltime` for the bob sine), then
+        // P_RunThinkers, P_UpdateSpecials, P_RespawnSpecials, and finally
+        // `leveltime++`. The port used to increment leveltime FIRST, so
+        // P_CalcHeight's `bob = FixedMul(rawbob/2, finesine(FINEANGLES/20*
+        // leveltime))` ran one tic ahead of the reference and `viewz` (and
+        // `bob`) diverged. leveltime++ must stay last.
         for i in 0..crate::game::MAXPLAYERS {
             if self.playeringame[i] {
                 self.p_player_think(i as u32);
@@ -772,6 +780,10 @@ impl Engine {
                 self.p_spec_thinker(t, kind);
             }
         }
+        // P_UpdateSpecials is not ported yet (scrolling walls / active
+        // plats / ceilings). P_RespawnSpecials then leveltime++.
+        self.p_respawn_specials();
+        self.leveltime += 1;
     }
 }
 
