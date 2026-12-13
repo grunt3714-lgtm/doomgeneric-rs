@@ -81,6 +81,19 @@ impl Engine {
             Action::A_WeaponReady => self.a_weapon_ready(p),
             Action::A_ReFire => self.a_re_fire(p),
             Action::A_CheckReload => self.a_check_reload(p),
+            // Weapon-fire actions (p_pspr.c). These are `acp2` psprite actions
+            // dispatched by P_SetPsprite's "modified handling"; they were missing
+            // here and fell through to `_ => {}`, so e.g. the shotgun's atkstate
+            // action A_FireShotgun never ran and the weapon never fired.
+            Action::A_Punch => self.a_punch(p),
+            Action::A_Saw => self.a_saw(p),
+            Action::A_FireMissile => self.a_fire_missile(p),
+            Action::A_FireBFG => self.a_fire_bfg(p),
+            Action::A_FirePlasma => self.a_fire_plasma(p),
+            Action::A_FirePistol => self.a_fire_pistol(p),
+            Action::A_FireShotgun => self.a_fire_shotgun(p),
+            Action::A_FireShotgun2 => self.a_fire_shotgun2(p),
+            Action::A_FireCGun => self.a_fire_cgun(p),
             _ => {}
         }
     }
@@ -460,12 +473,14 @@ impl Engine {
     fn p_gun_shot(&mut self, player: u32, accurate: bool, damage: i32, sfx: i32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref P_GunShot (p_pspr.c:635) computes damage FIRST, then the spread;
+        // P_Random is sequential, so the call order changes every value downstream.
+        let damage = damage * (self.random.p_random() % 3 + 1);
         let angle = if accurate {
             self.thinkers[mo as usize].angle
         } else {
             self.thinkers[mo as usize].angle + ((self.random.p_random() - self.random.p_random()) << 18)
         };
-        let damage = damage * (self.random.p_random() % 3 + 1);
         self.p_line_attack(mo, angle, MISSILERANGE, 0, damage);
         self.s_start_sound(p as i32, sfx);
     }
