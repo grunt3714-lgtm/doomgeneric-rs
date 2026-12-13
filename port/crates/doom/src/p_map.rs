@@ -194,7 +194,11 @@ impl Engine {
             return false;
         }
         if flags & info::MF_SPECIAL != 0 {
-            let solid = info::MF_SOLID;
+            // Ref PIT_CheckThing (p_map.c): `solid = thing->flags & MF_SOLID;
+            // ... return !solid;`. This was the bare constant `info::MF_SOLID`
+            // (=2), so `solid == 0` was always false and every MF_SPECIAL thing
+            // blocked the move even when non-solid (items impassable).
+            let solid = flags & info::MF_SOLID;
             if self.tmflags & info::MF_PICKUP != 0 {
                 self.p_touch_special_thing(thing, self.tmthing.unwrap());
             }
