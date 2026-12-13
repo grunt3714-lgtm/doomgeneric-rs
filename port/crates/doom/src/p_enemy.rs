@@ -219,8 +219,14 @@ impl Engine {
         }
         let speed = MOBJINFO[self.thinkers[ai].type_ as usize].speed;
         let dir = self.thinkers[ai].movedir as usize;
-        let tryx = self.thinkers[ai].x.wrapping_add(fixed_mul(speed, XSPEED[dir]));
-        let tryy = self.thinkers[ai].y.wrapping_add(fixed_mul(speed, YSPEED[dir]));
+        // P_Move (p_enemy.c:278-279) uses a PLAIN multiply, `speed*xspeed`,
+        // NOT FixedMul: `speed` is a raw per-tic scalar (8 for MT_POSSESSED)
+        // and `xspeed`/`yspeed` carry the fixed-point direction, so the
+        // product is already fixed (8 * -47000 = -376000). The port used
+        // fixed_mul here, shrinking every walk step by FRACUNIT (8*-47000
+        // became -6 instead of -376000).
+        let tryx = self.thinkers[ai].x.wrapping_add(speed.wrapping_mul(XSPEED[dir]));
+        let tryy = self.thinkers[ai].y.wrapping_add(speed.wrapping_mul(YSPEED[dir]));
         if !self.p_try_move(actor, tryx, tryy) {
             if self.thinkers[ai].flags & MF_FLOAT != 0 && self.floatok {
                 if self.thinkers[ai].z < self.tmfloorz {
@@ -895,10 +901,12 @@ impl Engine {
         if self.thinkers[ai].movedir != DI_NODIR {
             let speed = MOBJINFO[self.thinkers[ai].type_ as usize].speed;
             let dir = self.thinkers[ai].movedir as usize;
+            // A_VileChase (p_enemy.c:1169-1171) also uses a PLAIN multiply
+            // (`speed*xspeed`), not FixedMul -- see P_Move for details.
             self.viletryx =
-                self.thinkers[ai].x.wrapping_add(fixed_mul(speed, XSPEED[dir]));
+                self.thinkers[ai].x.wrapping_add(speed.wrapping_mul(XSPEED[dir]));
             self.viletryy =
-                self.thinkers[ai].y.wrapping_add(fixed_mul(speed, YSPEED[dir]));
+                self.thinkers[ai].y.wrapping_add(speed.wrapping_mul(YSPEED[dir]));
             let (orgx, ory) = {
                 let bm = &self.level.as_ref().unwrap().blockmap;
                 (bm.orgx, bm.ory)
