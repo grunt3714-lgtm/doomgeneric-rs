@@ -522,24 +522,23 @@ impl Engine {
             let x = self.thinkers[mo as usize].x;
             let y = self.thinkers[mo as usize].y;
             if momx > 0 {
-                self.leadx = x;
+                self.leadx = x.wrapping_add(self.thinkers[mo as usize].radius);
                 self.trailx = x.wrapping_sub(self.thinkers[mo as usize].radius);
             } else {
                 self.leadx = x.wrapping_sub(self.thinkers[mo as usize].radius);
-                self.trailx = x;
+                self.trailx = x.wrapping_add(self.thinkers[mo as usize].radius);
             }
             if momy > 0 {
-                self.leady = y;
+                self.leady = y.wrapping_add(self.thinkers[mo as usize].radius);
                 self.traily = y.wrapping_sub(self.thinkers[mo as usize].radius);
             } else {
                 self.leady = y.wrapping_sub(self.thinkers[mo as usize].radius);
-                self.traily = y;
+                self.traily = y.wrapping_add(self.thinkers[mo as usize].radius);
             }
             self.bestslidefrac = FRACUNIT + 1;
             self.p_path_traverse(self.leadx, self.leady, self.leadx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.trailx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.leadx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.trailx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
+            self.p_path_traverse(self.trailx, self.leady, self.trailx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
+            self.p_path_traverse(self.leadx, self.traily, self.leadx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
             if self.bestslidefrac == FRACUNIT + 1 {
                 self.slide_stairstep(mo);
                 return;
