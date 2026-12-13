@@ -894,7 +894,9 @@ impl Engine {
             return true;
         }
         self.nofit = true;
-        if self.crushchange && self.leveltime & 3 != 0 {
+        // ref p_map.c PIT_ChangeSector: `if (crushchange && !(leveltime&3))` --
+        // spray crush blood only on tics where leveltime is a multiple of 4.
+        if self.crushchange && (self.leveltime & 3) == 0 {
             self.p_damage_mobj(thing, None, None, 10);
             let (x, y, z, height) = {
                 let t = &self.thinkers[thing as usize];
