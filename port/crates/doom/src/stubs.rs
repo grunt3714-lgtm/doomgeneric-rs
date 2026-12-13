@@ -152,7 +152,11 @@ impl Engine {
     /// stub leaves `setsizeneeded` false — `D_Display`'s first-call block is
     /// then skipped, which is unobservable either way (it only re-runs
     /// `R_ExecuteSetViewSize` and resets `oldgamestate`, both no-ops here).
-    pub fn r_init(&mut self) {}
+    pub fn r_init(&mut self) {
+        // R_Init (r_main.c) calls R_InitData: fill the texture / flat /
+        // sprite / colormap caches from the IWAD before any level draws.
+        self.r_init_data();
+    }
 
     /// `R_ExecuteSetViewSize` (r_main.c): computes the view size and clears
     /// `setsizeneeded`. The size variables are read by the renderer and by
