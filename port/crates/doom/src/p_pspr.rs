@@ -47,6 +47,17 @@ impl Engine {
             let st = &STATES[state.unwrap() as usize];
             self.players[p].psprites[pos].state = state;
             self.players[p].psprites[pos].tics = st.tics;
+            // `P_SetPsprite` (p_pspr.c:66-70): a state with `misc1` set carries an
+            // explicit psprite coordinate (`misc1`/`misc2` << FRACBITS into sx/sy).
+            // Shift through i64 like p_setup::fx so the sign-extend-then-shift can
+            // never trip a debug overflow check; the result fits i32 for the
+            // short-range values the INFO lump stores here.
+            if st.misc1 != 0 {
+                self.players[p].psprites[pos].sx =
+                    ((st.misc1 as i64) << crate::p_setup::FRACBITS) as i32;
+                self.players[p].psprites[pos].sy =
+                    ((st.misc2 as i64) << crate::p_setup::FRACBITS) as i32;
+            }
             if st.action != Action::NULL {
                 self.p_do_psprite_action(pu, st.action);
             }
