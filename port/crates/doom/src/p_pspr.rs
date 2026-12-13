@@ -67,6 +67,9 @@ impl Engine {
             Action::A_Lower => self.a_lower(p),
             Action::A_Raise => self.a_raise(p),
             Action::A_GunFlash => self.a_gun_flash(p),
+            Action::A_WeaponReady => self.a_weapon_ready(p),
+            Action::A_ReFire => self.a_re_fire(p),
+            Action::A_CheckReload => self.a_check_reload(p),
             _ => {}
         }
     }
@@ -217,34 +220,34 @@ impl Engine {
         {
             self.s_start_sound(p as i32, info::sfx_sawidl);
         }
-        if self.players[p].pendingweapon != WP_NOCHANGE {
-            if self.players[p].weaponowned[self.players[p].pendingweapon as usize] != 0 {
-                self.p_check_ammo();
-            }
-            if self.players[p].pendingweapon != WP_NOCHANGE {
-                self.players[p].readyweapon = self.players[p].pendingweapon;
-            }
-            self.p_bring_up_weapon(player);
+        // check for change
+        //  if player is dead, put the weapon away
+        if self.players[p].pendingweapon != WP_NOCHANGE || self.players[p].health == 0 {
+            let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
+            self.p_set_psprite(PS_WEAPON, state);
             return;
         }
+        // check for fire
+        //  the missile launcher and bfg do not auto fire
         if self.players[p].cmd.buttons & BT_ATTACK != 0 {
-            if !self.players[p].attackdown {
+            if !self.players[p].attackdown
+                || (self.players[p].readyweapon != WP_MISSILE
+                    && self.players[p].readyweapon != WP_BFG)
+            {
                 self.players[p].attackdown = true;
                 self.p_fire_weapon(player);
+                return;
             }
         } else {
             self.players[p].attackdown = false;
         }
-        let angle = (FINEANGLES / 20 * self.leveltime) & FINEMASK;
-        let mut bob = self.players[p].bob;
-        if self.players[p].playerstate == PST_DEAD {
-            bob = -bob;
-        }
-        self.p_calc_swing();
+        // bob the weapon based on movement speed
+        let angle = (128 * self.leveltime) & FINEMASK;
+        let bob = self.players[p].bob;
         let sx = FRACUNIT + fixed_mul(bob, finecosine(angle));
         let sy = WEAPONTOP + fixed_mul(bob, finesine(angle & (FINEANGLES / 2 - 1)));
         self.players[p].psprites[PS_WEAPON].sx = sx;
-        self.players[p].psprites[PS_WEAPON].sy = sy + self.swingy;
+        self.players[p].psprites[PS_WEAPON].sy = sy;
     }
 
     /// `A_ReFire` (p_pspr.c).
@@ -282,16 +285,25 @@ impl Engine {
         let p = player as usize;
         let mut sy = self.players[p].psprites[PS_WEAPON].sy;
         sy += LOWERSPEED;
-        if sy > WEAPONBOTTOM {
-            sy = WEAPONBOTTOM;
-            if self.players[p].playerstate == PST_DEAD {
-                // stay down
-            } else {
-                let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
-                self.p_set_psprite(PS_WEAPON, state);
-            }
-        }
         self.players[p].psprites[PS_WEAPON].sy = sy;
+        // still lowering
+        if sy < WEAPONBOTTOM {
+            return;
+        }
+        // player is dead: stay down
+        if self.players[p].playerstate == PST_DEAD {
+            self.players[p].psprites[PS_WEAPON].sy = WEAPONBOTTOM;
+            return;
+        }
+        // out of health: holster the weapon
+        if self.players[p].health == 0 {
+            self.p_set_psprite(PS_WEAPON, None);
+            return;
+        }
+        // the old weapon has been lowered off the screen, so change the weapon
+        // and start raising it
+        self.players[p].readyweapon = self.players[p].pendingweapon;
+        self.p_bring_up_weapon(player);
     }
 
     /// `A_Raise` (p_pspr.c).
