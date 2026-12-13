@@ -80,12 +80,23 @@ impl Engine {
             let ld = &lvl.lines[ld_idx];
             (ld.bbox, ld.backsector, ld.flags, ld.special)
         };
-        if self.tmbbox[0] > bbox[1]
-            || self.tmbbox[1] < bbox[0]
-            || self.tmbbox[2] > bbox[3]
-            || self.tmbbox[3] < bbox[2]
+        let pcl_probe = std::env::var_os("DOOM1771_PCL").is_some()
+            && self.thinkers[self.tmthing.unwrap() as usize].player.is_some();
+        if pcl_probe {
+            eprintln!("PCL-ENTER lt={} ld={}", self.leveltime, ld_idx);
+        }
+        // AABB non-intersection against the line's box, mirroring PIT_CheckLine.
+        // Both tmbbox and the line bbox use order [BOXTOP=0, BOXBOTTOM=1, BOXLEFT=2, BOXRIGHT=3].
+        // Skip when the thing's box lies entirely to one side of the line's box.
+        if self.tmbbox[3] <= bbox[2] // BOXRIGHT_t <= BOXLEFT_l
+            || self.tmbbox[2] >= bbox[3] // BOXLEFT_t >= BOXRIGHT_l
+            || self.tmbbox[0] <= bbox[1] // BOXTOP_t  <= BOXBOTTOM_l
+            || self.tmbbox[1] >= bbox[0] // BOXBOTTOM_t >= BOXTOP_l
         {
             return true;
+        }
+        if pcl_probe {
+            eprintln!("PCL-PASS lt={} ld={}", self.leveltime, ld_idx);
         }
         let side = {
             let lvl = self.level.as_ref().unwrap();
@@ -261,8 +272,24 @@ impl Engine {
     /// `P_TryMove` (p_map.c).
     pub fn p_try_move(&mut self, thing: u32, x: i32, y: i32) -> bool {
         self.floatok = false;
+        let ptm_probe =
+            std::env::var_os("DOOM1771_PTM").is_some() && self.thinkers[thing as usize].player.is_some();
         if !self.p_check_position(thing, x, y) {
+            if ptm_probe {
+                eprintln!("PTM lt={} x={x} y={y} checkpos=FAIL", self.leveltime);
+            }
             return false;
+        }
+        if ptm_probe {
+            eprintln!(
+                "PTM lt={} x={x} y={y} z={} tmfloorz={} tmceil={} dropoff={} sub={:?}",
+                self.leveltime,
+                self.thinkers[thing as usize].z,
+                self.tmfloorz,
+                self.tmceilingz,
+                self.tmdropoffz,
+                self.thinkers[thing as usize].subsector
+            );
         }
         let flags = self.thinkers[thing as usize].flags;
         let height = self.thinkers[thing as usize].height;
@@ -312,6 +339,9 @@ impl Engine {
                     }
                 }
             }
+        }
+        if ptm_probe {
+            eprintln!("PTM_OK lt={}", self.leveltime);
         }
         true
     }
