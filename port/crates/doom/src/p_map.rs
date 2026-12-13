@@ -548,8 +548,10 @@ impl Engine {
                 let newx = fixed_mul(momx, self.bestslidefrac);
                 let newy = fixed_mul(momy, self.bestslidefrac);
                 if !self.p_try_move(mo, x.wrapping_add(newx), y.wrapping_add(newy)) {
+                    // ref: `goto stairstep` -> stairstep move then RETURN
+                    // (not retry); the port previously restarted the loop.
                     self.slide_stairstep(mo);
-                    continue 'retry;
+                    return;
                 }
             }
             self.bestslidefrac = FRACUNIT.wrapping_sub(self.bestslidefrac.wrapping_add(0x800));
@@ -565,9 +567,17 @@ impl Engine {
             self.p_hit_slide_line(bl);
             self.thinkers[mo as usize].momx = self.tmxmove;
             self.thinkers[mo as usize].momy = self.tmymove;
-            if !self.p_try_move(mo, x.wrapping_add(self.tmxmove), y.wrapping_add(self.tmymove)) {
+            // ref reads mo->x/mo->y FRESH here (the first P_TryMove advanced
+            // them by newx/newy); the port previously reused the x/y captured
+            // at the top of the retry iteration (stale after the first move).
+            let curx = self.thinkers[mo as usize].x;
+            let cury = self.thinkers[mo as usize].y;
+            if !self.p_try_move(mo, curx.wrapping_add(self.tmxmove), cury.wrapping_add(self.tmymove)) {
                 continue 'retry;
             }
+            // ref falls through to the end of the function on success; the
+            // port's loop previously restarted (no break/return).
+            return;
         }
     }
 
