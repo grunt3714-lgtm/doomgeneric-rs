@@ -272,7 +272,11 @@ impl Engine {
     }
 
     /// `P_TouchSpecialThing` (p_inter.c:331).
-    pub fn p_touch_special_thing(&mut self, toucher: u32, special: u32) {
+    // Param order matches the ref `P_TouchSpecialThing (mobj_t* special, mobj_t*
+    // toucher)` (p_inter.c): special = the item, toucher = the mover. The call
+    // site passes (thing, self.tmthing) = (item, mover), mirroring the ref's
+    // `P_TouchSpecialThing (thing, tmthing)`.
+    pub fn p_touch_special_thing(&mut self, special: u32, toucher: u32) {
         let delta = self.thinkers[special as usize]
             .z
             .wrapping_sub(self.thinkers[toucher as usize].z);
