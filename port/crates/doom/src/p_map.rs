@@ -693,24 +693,29 @@ impl Engine {
             let frac = self.intercepts[in_idx].frac;
             fixed_mul(self.attackrange, frac)
         };
-        let thingtopslope = fixed_div(
+        let mut thingtopslope = fixed_div(
             self.thinkers[th as usize].z.wrapping_add(self.thinkers[th as usize].height).wrapping_sub(self.shootz),
             dist,
         );
         if thingtopslope < self.bottomslope {
             return true;
         }
-        let thingbottomslope = fixed_div(self.thinkers[th as usize].z.wrapping_sub(self.shootz), dist);
+        let mut thingbottomslope = fixed_div(self.thinkers[th as usize].z.wrapping_sub(self.shootz), dist);
         if thingbottomslope > self.topslope {
             return true;
         }
+        // Clamp the thing's slopes to the aim bounds, then average the LOCAL
+        // values (ref p_map.c:910-918). The port previously mutated
+        // self.topslope/self.bottomslope outward to the thing's slope and then
+        // averaged the BOUNDS, so aimslope tracked the aim envelope instead of
+        // the aimed-at thing's vertical extent -> wrong blood/puff z.
         if thingtopslope > self.topslope {
-            self.topslope = thingtopslope;
+            thingtopslope = self.topslope;
         }
         if thingbottomslope < self.bottomslope {
-            self.bottomslope = thingbottomslope;
+            thingbottomslope = self.bottomslope;
         }
-        self.aimslope = (self.topslope + self.bottomslope) / 2;
+        self.aimslope = (thingtopslope + thingbottomslope) / 2;
         self.linetarget = Some(th);
         false
     }

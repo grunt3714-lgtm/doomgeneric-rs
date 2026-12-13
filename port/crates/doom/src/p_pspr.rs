@@ -94,6 +94,12 @@ impl Engine {
             Action::A_FireShotgun => self.a_fire_shotgun(p),
             Action::A_FireShotgun2 => self.a_fire_shotgun2(p),
             Action::A_FireCGun => self.a_fire_cgun(p),
+            // Muzzle-flash light actions (p_pspr.c:770-783). These set
+            // player->extralight; they were missing here, so the gun-flash
+            // states never turned the light on (extralight stayed 0).
+            Action::A_Light0 => self.a_light(p, 0),
+            Action::A_Light1 => self.a_light(p, 1),
+            Action::A_Light2 => self.a_light(p, 2),
             _ => {}
         }
     }
@@ -481,58 +487,86 @@ impl Engine {
         } else {
             self.thinkers[mo as usize].angle + ((self.random.p_random() - self.random.p_random()) << 18)
         };
-        self.p_line_attack(mo, angle, MISSILERANGE, 0, damage);
+        // ref P_GunShot passes the GLOBAL bulletslope (set by P_BulletSlope via
+        // P_AimLineAttack) into P_LineAttack, which assigns it to aimslope. The
+        // port previously passed 0, so blood/puff z lost the aimslope term.
+        self.p_line_attack(mo, angle, MISSILERANGE, self.bulletslope, damage);
         self.s_start_sound(p as i32, sfx);
     }
 
-    /// `A_FirePistol` (p_pspr.c).
+    /// `A_FirePistol` (p_pspr.c:656).
     pub fn a_fire_pistol(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
+        // ref: P_SetMobjState(mo, S_PLAY_ATK2); DecreaseAmmo; P_SetPsprite
+        // (ps_flash, flashstate); P_BulletSlope; P_GunShot(mo, !refire).
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
-        self.p_gun_shot(player, true, 5, info::sfx_pistol);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.bulletslope = self.p_bullet_slope(mo);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
     }
 
-    /// `A_FireShotgun` (p_pspr.c).
+    /// `A_FireShotgun` (p_pspr.c:678).
     pub fn a_fire_shotgun(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
+        // ref: P_SetMobjState(mo, S_PLAY_ATK2); DecreaseAmmo; P_SetPsprite
+        // (ps_flash, flashstate); P_BulletSlope; 7x P_GunShot(mo, false).
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 1);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..7 {
             self.p_gun_shot(player, false, 5, info::sfx_shotgn);
         }
     }
 
-    /// `A_FireShotgun2` (p_pspr.c).
+    /// `A_FireShotgun2` (p_pspr.c:705).
     pub fn a_fire_shotgun2(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
-        self.decrease_ammo(player, AM_SHELL, 1);
-        let angle = self.thinkers[mo as usize].angle;
+        // ref: P_SetMobjState(mo, S_PLAY_ATK2); DecreaseAmmo(ammo, 2);
+        // P_SetPsprite(ps_flash, flashstate); P_BulletSlope; 20x inline
+        // P_LineAttack. Per-pellet P_Random order is damage, angle-spread,
+        // slope-spread (p_pspr.c:729-733).
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
+        self.decrease_ammo(player, AM_SHELL, 2);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..20 {
-            let angle = angle.wrapping_add((self.random.p_random() - self.random.p_random()) << 19);
-            let slope = self.bulletslope
-                + ((self.random.p_random() - self.random.p_random()) << 5);
             let dmg = 5 * (self.random.p_random() % 3 + 1);
+            let mut angle = self.thinkers[mo as usize].angle;
+            angle = angle.wrapping_add((self.random.p_random() - self.random.p_random()) << 19);
+            let slope = self.bulletslope + ((self.random.p_random() - self.random.p_random()) << 5);
             self.p_line_attack(mo, angle, MISSILERANGE, slope, dmg);
         }
         self.s_start_sound(p as i32, info::sfx_dshtgn);
     }
 
-    /// `A_FireCGun` (p_pspr.c).
+    /// `A_FireCGun` (p_pspr.c:745).
     pub fn a_fire_cgun(&mut self, player: u32) {
         let p = player as usize;
+        // ref: if (!player->ammo[weaponinfo[readyweapon].ammo]) return;
+        let wpn_ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
+        if self.players[p].ammo[wpn_ammo as usize] == 0 {
+            return;
+        }
+        let mo = self.players[p].mo.unwrap() as u32;
+        // ref: P_SetMobjState(mo, S_PLAY_ATK2); DecreaseAmmo; P_SetPsprite
+        // (ps_flash, flashstate + psp->state - &states[S_CHAIN1]);
+        // P_BulletSlope; P_GunShot(mo, !refire).
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
+        self.decrease_ammo(player, AM_CLIP, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         let st = self.players[p].psprites[PS_WEAPON].state.unwrap_or(S_CHAIN1);
         let offset = (st as i32) - (S_CHAIN1 as i32);
-        self.p_set_psprite(PS_WEAPON, Some(flashstate.wrapping_add(offset as u16)));
-        self.decrease_ammo(player, AM_CLIP, 1);
-        let dmg = 5 * (self.random.p_random() % 3 + 1);
-        self.p_gun_shot(player, false, dmg, info::sfx_pistol);
+        self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(offset as u16)));
+        self.bulletslope = self.p_bullet_slope(mo);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
     }
 
     // ---- lights ----
