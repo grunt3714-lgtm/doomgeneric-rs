@@ -479,6 +479,12 @@ impl Engine {
             if side != 0 {
                 return true;
             }
+            // ref: one-sided FRONT side (P_PointOnLineSide false) does
+            // `goto isblocking` (update bestslidefrac, return false/stop). The
+            // port previously fell through to the trailing `return true`, so it
+            // NEVER blocked on one-sided lines (bestslidefrac stayed FRACUNIT+1
+            // -> forced the stairstep path).
+            return self.slide_blocking(in_idx, li);
         } else {
             self.p_line_opening(li);
             let height = self.thinkers[self.slidemo.unwrap() as usize].height;
@@ -494,7 +500,6 @@ impl Engine {
             }
             return true;
         }
-        true
     }
 
     fn slide_blocking(&mut self, in_idx: usize, li: usize) -> bool {
