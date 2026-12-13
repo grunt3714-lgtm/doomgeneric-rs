@@ -250,8 +250,8 @@ impl Engine {
             if xmove > MAXMOVE / 2 || ymove > MAXMOVE / 2 {
                 ptryx = self.thinkers[i].x.wrapping_add(xmove / 2);
                 ptryy = self.thinkers[i].y.wrapping_add(ymove / 2);
-                xmove /= 2;
-                ymove /= 2;
+                xmove >>= 1;
+                ymove >>= 1;
             } else {
                 ptryx = self.thinkers[i].x.wrapping_add(xmove);
                 ptryy = self.thinkers[i].y.wrapping_add(ymove);
