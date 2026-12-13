@@ -132,4 +132,74 @@ impl Engine {
         t.door_topcountdown = topcountdown;
         t.door_type = dtype;
     }
+
+    /// `EV_VerticalDoor` (`p_doors.c:337`). Toggle an existing door thinker on
+    /// the target sector, or spawn a new one. The key-lock checks
+    /// (specials 26/27/28/32/33/34) are deferred until the `it_*card` /
+    /// `it_*skull` constants are ported; the MANUALS new-door path (special 31
+    /// etc.) is complete. `S_StartSound` is omitted (no RNG, no-op stub).
+    pub fn ev_vertical_door(&mut self, line: usize, thing: u32) {
+        // Only front sides can be used; the door sector is the line's back
+        // sector (`sides[line->sidenum[side^1]].sector`, side = 0).
+        let secnum = self
+            .level
+            .as_ref()
+            .unwrap()
+            .lines[line]
+            .backsector
+            .expect("vertical door line has a back sector");
+
+        // If the sector already has an active thinker, toggle it (reusable
+        // door specials). Special 31 zeroes `line->special` on first use, so
+        // this path is only reached by specials 1/26/27/28/117.
+        if let Some(door) = self.level.as_ref().unwrap().sectors[secnum].specialdata {
+            let special = self.level.as_ref().unwrap().lines[line].special;
+            if matches!(special, 1 | 26 | 27 | 28 | 117) {
+                let direction = self.thinkers[door as usize].door_direction;
+                if direction == -1 {
+                    self.thinkers[door as usize].door_direction = 1; // go back up
+                } else if self.thinkers[thing as usize].player.is_some() {
+                    // Plats are not ported, so `specialdata` is always a door
+                    // thinker here (the C `T_PlatRaise` branch is unreachable):
+                    // start going down immediately (JDC: bad guys never close).
+                    self.thinkers[door as usize].door_direction = -1;
+                }
+            }
+            return;
+        }
+
+        // New door thinker (mirrors `p_doors.c:471`).
+        let idx = self.thinkers.len() as u32;
+        let mut t = crate::game::Thinker::default();
+        t.is_mobj = false;
+        t.spec = Some(crate::p_spec::SPEC_VERTICAL_DOOR);
+        t.spec_sector = Some(secnum);
+        t.door_direction = 1;
+        t.door_speed = VDOORSPEED;
+        t.door_topwait = VDOORWAIT;
+        let special = self.level.as_ref().unwrap().lines[line].special;
+        match special {
+            1 | 26 | 27 | 28 => {
+                t.door_type = VLD_NORMAL;
+            }
+            31 | 32 | 33 | 34 => {
+                t.door_type = VLD_OPEN;
+                self.level.as_mut().unwrap().lines[line].special = 0;
+            }
+            117 => {
+                t.door_type = VLD_BLAZERAISE;
+                t.door_speed = VDOORSPEED * 4;
+            }
+            118 => {
+                t.door_type = VLD_BLAZEOPEN;
+                self.level.as_mut().unwrap().lines[line].special = 0;
+                t.door_speed = VDOORSPEED * 4;
+            }
+            _ => {}
+        }
+        // `door->topheight = P_FindLowestCeilingSurrounding(sec) - 4*FRACUNIT`.
+        t.door_topheight = self.p_find_lowest_ceiling_surrounding(secnum) - 4 * FRACUNIT;
+        self.thinkers.push(t);
+        self.level.as_mut().unwrap().sectors[secnum].specialdata = Some(idx);
+    }
 }

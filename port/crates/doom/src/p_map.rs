@@ -44,9 +44,38 @@ impl Engine {
     /// `P_CrossSpecialLine` (p_special.c) — task 1771.
     pub fn p_cross_special_line(&mut self, _line: usize, _side: i32, _thing: u32) {}
 
-    /// `P_UseSpecialLine` (p_special.c) — task 1771.
-    pub fn p_use_special_line(&mut self, _thing: u32, _line: usize, _side: i32) -> bool {
-        false
+    /// `P_UseSpecialLine` (`p_switch.c:270`).
+    pub fn p_use_special_line(&mut self, thing: u32, line: usize, side: i32) -> bool {
+        let special = self.level.as_ref().unwrap().lines[line].special;
+        // Use the back sides of VERY SPECIAL lines...
+        if side != 0 {
+            match special {
+                124 => {} // Sliding door open&close (UNUSED)
+                _ => return false,
+            }
+        }
+        // Switches that other things can activate.
+        if self.thinkers[thing as usize].player.is_none() {
+            // never open secret doors (ML_SECRET = 32)
+            if self.level.as_ref().unwrap().lines[line].flags & 32 != 0 {
+                return false;
+            }
+            match special {
+                1 | 32 | 33 | 34 => {}
+                _ => return false,
+            }
+        }
+        // do something
+        match special {
+            // MANUALS: vertical doors.
+            1 | 26 | 27 | 28 | 31 | 32 | 33 | 34 | 117 | 118 => {
+                self.ev_vertical_door(line, thing);
+                return true;
+            }
+            // Other groups (switches / plats / floors / ceilings / locking /
+            // sliding doors ...) land with the rest of `p_switch.c`.
+            _ => return false,
+        }
     }
 
     /// `P_ShootSpecialLine` (p_special.c) — task 1771.
