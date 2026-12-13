@@ -338,6 +338,9 @@ pub struct Engine {
     /// The heads-up display: STCFN font, widgets, message state and the
     /// chatmail queue (hu_stuff.c's statics).
     pub hu: Hu,
+    /// The renderer's state: texture/flat/sprite/colormap caches and the
+    /// per-frame drawseg / vissprite / visplane arrays (r_data.c's globals).
+    pub rd: crate::r_data::Render,
     /// r_main.c's view-window globals — `HUlib_eraseTextLine` reads them;
     /// `R_ExecuteSetViewSize` sets them (level play), so they are zero
     /// until then, matching the C's zero-initialised globals.
@@ -672,6 +675,7 @@ impl Engine {
             screensaver_mode: false,
             net_client_connected: false,
             hu: Hu::new(),
+            rd: crate::r_data::Render::default(),
             viewwindowx: 0,
             viewwindowy: 0,
             viewwidth: 0,
