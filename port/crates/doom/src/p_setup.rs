@@ -222,6 +222,10 @@ pub struct Sector {
     pub soundtraversed: i32,
     /// `soundtarget`: the mobj whose noise woke this sector (P_NoiseAlert).
     pub soundtarget: Option<u32>,
+    /// `specialdata`: the active thinker acting on this sector (a `vldoor_t` /
+    /// `plat_t` / `floor_t` / `ceiling_t`); in the port a thinker index, `None`
+    /// = NULL. Set by door/plat specials; not part of the state hash.
+    pub specialdata: Option<u32>,
     /// `blockbox[4]`: the mapblock bounding box for height changes, filled by
     /// `P_GroupLines`.
     pub blockbox: [i32; 4],

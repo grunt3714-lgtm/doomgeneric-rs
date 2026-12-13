@@ -21,6 +21,8 @@ pub const SPEC_LIGHTFLASH: i32 = 1;
 pub const SPEC_STROBE: i32 = 2;
 pub const SPEC_GLOW: i32 = 3;
 pub const SPEC_FIREFLICKER: i32 = 4;
+/// Vertical door (`vldoor_t`, p_doors.c).
+pub const SPEC_VERTICAL_DOOR: i32 = 5;
 
 /// `p_spec.h:173-176`.
 pub const GLOWSPEED: i32 = 8;
@@ -318,6 +320,7 @@ impl Engine {
             SPEC_STROBE => self.t_strobe_flash(i),
             SPEC_GLOW => self.t_glow(i),
             SPEC_FIREFLICKER => self.t_fire_flicker(i),
+            SPEC_VERTICAL_DOOR => self.t_vertical_door(i),
             _ => {}
         }
     }

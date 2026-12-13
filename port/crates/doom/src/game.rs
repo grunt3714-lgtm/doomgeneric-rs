@@ -237,6 +237,19 @@ pub struct Thinker {
     pub spec_darktime: i32,
     pub spec_brighttime: i32,
     pub spec_direction: i32,
+    // ---- vertical door specials (`vldoor_t`, p_doors.c) ----
+    /// `vldoor_e` type (see `p_doors::VLD_*`).
+    pub door_type: i32,
+    /// `vldoor_t.direction`: 0 = wait at top, 1 = up, 2 = initial wait, -1 = down.
+    pub door_direction: i32,
+    /// `vldoor_t.speed` (fixed_t).
+    pub door_speed: i32,
+    /// `vldoor_t.topwait` (tics to wait at the top).
+    pub door_topwait: i32,
+    /// `vldoor_t.topcountdown` (tics until the next wait/state change).
+    pub door_topcountdown: i32,
+    /// `vldoor_t.topheight` (fixed_t): the ceiling target when moving up.
+    pub door_topheight: i32,
 }
 
 /// One sector as the state hash reads it. `numsectors` is 0 at the title.

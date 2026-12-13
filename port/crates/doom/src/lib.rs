@@ -26,6 +26,7 @@ pub mod p_setup;
 pub mod p_user;
 pub mod p_enemy;
 pub mod p_floor;
+pub mod p_doors;
 pub mod p_inter;
 pub mod p_pspr;
 pub mod p_spec;
