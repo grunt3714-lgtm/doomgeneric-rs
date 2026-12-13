@@ -114,12 +114,15 @@ impl Engine {
         let mo = self.players[p].mo.unwrap() as u32;
         if self.players[p].cheats & CF_NOCLIP != 0 {
             self.thinkers[mo as usize].flags |= crate::info::MF_NOCLIP;
+        } else {
+            self.thinkers[mo as usize].flags &= !crate::info::MF_NOCLIP;
         }
         if self.thinkers[mo as usize].flags & crate::info::MF_JUSTATTACKED != 0 {
             // chainsaw run
             self.players[p].cmd.angleturn = 0;
             self.players[p].cmd.forwardmove = 100;
             self.players[p].cmd.sidemove = 0;
+            self.thinkers[mo as usize].flags &= !crate::info::MF_JUSTATTACKED;
         }
         if self.players[p].playerstate == PST_DEAD {
             self.p_death_think(player);
