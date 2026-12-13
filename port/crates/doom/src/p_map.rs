@@ -830,6 +830,20 @@ impl Engine {
         if self.thinkers[th as usize].flags & info::MF_SHOOTABLE == 0 {
             return true;
         }
+        // check angles to see if the thing can be aimed at (ref p_map.c:1024-1035)
+        let dist = fixed_mul(self.attackrange, self.intercepts[in_idx].frac);
+        let th_z = self.thinkers[th as usize].z;
+        let thingtopslope = fixed_div(
+            th_z.wrapping_add(self.thinkers[th as usize].height).wrapping_sub(self.shootz),
+            dist,
+        );
+        if thingtopslope < self.aimslope {
+            return true; // shot over the thing
+        }
+        let thingbottomslope = fixed_div(th_z.wrapping_sub(self.shootz), dist);
+        if thingbottomslope > self.aimslope {
+            return true; // shot under the thing
+        }
         let frac = self.intercepts[in_idx].frac.wrapping_sub(fixed_div(10 * FRACUNIT, self.attackrange));
         let x = self.trace.x.wrapping_add(fixed_mul(self.trace.dx, frac));
         let y = self.trace.y.wrapping_add(fixed_mul(self.trace.dy, frac));
