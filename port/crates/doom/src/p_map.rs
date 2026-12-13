@@ -752,8 +752,47 @@ impl Engine {
             if flags & ML_TWOSIDED == 0 {
                 return self.shoot_hit_line(in_idx, li);
             }
+            // crosses a two sided line: P_LineOpening, then let the shot
+            // CONTINUE through the opening unless it passes above/below it.
+            // ref PTR_ShootTraverse (p_map.c:955-990). Previously the port hit
+            // every two-sided line unconditionally, so hitscans puffed on
+            // doorways/window lines instead of reaching the monster behind.
+            let back_i = {
+                let lvl = self.level.as_ref().unwrap();
+                lvl.lines[li].backsector
+            };
             self.p_line_opening(li);
-            return self.shoot_hit_line(in_idx, li);
+            let dist = fixed_mul(self.attackrange, self.intercepts[in_idx].frac);
+            let (front_floor, front_ceil, back_floor, back_ceil) = {
+                let lvl = self.level.as_ref().unwrap();
+                let ld = &lvl.lines[li];
+                let front = &lvl.sectors[ld.frontsector.unwrap()];
+                match back_i {
+                    Some(b) => {
+                        let back = &lvl.sectors[b];
+                        (front.floorheight, front.ceilingheight, back.floorheight, back.ceilingheight)
+                    }
+                    None => (front.floorheight, front.ceilingheight, front.floorheight, front.ceilingheight),
+                }
+            };
+            let mut hit = false;
+            if front_floor != back_floor {
+                let slope = fixed_div(self.openbottom.wrapping_sub(self.shootz), dist);
+                if slope > self.aimslope {
+                    hit = true;
+                }
+            }
+            if front_ceil != back_ceil {
+                let slope = fixed_div(self.opentop.wrapping_sub(self.shootz), dist);
+                if slope < self.aimslope {
+                    hit = true;
+                }
+            }
+            if hit {
+                return self.shoot_hit_line(in_idx, li);
+            }
+            // shot continues
+            return true;
         }
         let th = self.intercepts[in_idx].thing.unwrap();
         if th == self.shootthing.unwrap() {
