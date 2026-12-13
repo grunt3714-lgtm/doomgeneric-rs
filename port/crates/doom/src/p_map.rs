@@ -247,10 +247,14 @@ impl Engine {
             let bm = &self.level.as_ref().unwrap().blockmap;
             (bm.orgx, bm.ory)
         };
-        let xl = ((x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
+        let xl = (x.wrapping_sub(radius).wrapping_sub(orgx).wrapping_sub(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let xh = (x.wrapping_add(radius).wrapping_sub(orgx).wrapping_add(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let yl = (y.wrapping_sub(radius).wrapping_sub(ory).wrapping_sub(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let yh = (y.wrapping_add(radius).wrapping_sub(ory).wrapping_add(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
         for by in yl..=yh {
             for bx in xl..=xh {
                 if !self.p_block_things_iterator(bx, by, BlockPit::CheckThing) {
@@ -259,10 +263,10 @@ impl Engine {
             }
         }
         // Block lines in the box.
-        let xl = ((x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
+        let xl = (x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let xh = (x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yl = (y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yh = (y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
         for by in yl..=yh {
             for bx in xl..=xh {
                 if !self.p_block_lines_iterator(bx, by, BlockPit::CheckLine) {
