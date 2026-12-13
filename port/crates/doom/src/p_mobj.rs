@@ -22,7 +22,7 @@ use crate::info::{
     MF_SPAWNCEILING, MF_SPECIAL, MF_SOLID, MF_TELEPORT, MT_BLOOD, MT_IFOG, MT_INS, MT_INV, MT_PUFF,
     MT_TFOG, NUMMOBJTYPES, S_NULL,
 };
-use crate::m_fixed::{fixed_div, fixed_mul};
+use crate::m_fixed::fixed_mul;
 use crate::m_random::Random;
 use crate::p_maputl::p_aprox_distance;
 use crate::p_setup::FRACUNIT;
@@ -527,13 +527,25 @@ impl Engine {
         let an19 = an >> ANGLETOFINESHIFT;
         self.thinkers[th as usize].momx = fixed_mul(info.speed, finecosine(an19));
         self.thinkers[th as usize].momy = fixed_mul(info.speed, finesine(an19));
-        let dist = p_aprox_distance(
+        // ref P_SpawnMissile (p_mobj.c:975-983):
+        //   dist  = P_AproxDistance (dest->x - source->x, dest->y - source->y);
+        //   dist  = dist / th->info->speed;           // time-to-target (tics)
+        //   if (dist < 1) dist = 1;
+        //   th->momz = (dest->z - source->z) / dist;  // RAW division
+        // The port omitted the `/speed` step AND used fixed_div instead of the
+        // ref's raw division, so momz was off by a factor of speed*65536 and
+        // monster missiles (MT_TROOPSHOT/HEADSHOT/ROCKET/...) flew nearly flat
+        // and exploded early.
+        let mut dist = p_aprox_distance(
             self.thinkers[dest as usize].x.wrapping_sub(self.thinkers[si].x),
             self.thinkers[dest as usize].y.wrapping_sub(self.thinkers[si].y),
         );
-        let dist = if dist < 1 { 1 } else { dist };
+        dist /= info.speed;
+        if dist < 1 {
+            dist = 1;
+        }
         self.thinkers[th as usize].momz =
-            fixed_div(self.thinkers[dest as usize].z.wrapping_sub(self.thinkers[si].z), dist);
+            self.thinkers[dest as usize].z.wrapping_sub(self.thinkers[si].z) / dist;
         self.p_check_missile_spawn(th);
         th
     }
@@ -541,14 +553,23 @@ impl Engine {
     /// `P_SpawnPlayerMissile` (p_mobj.c).
     pub fn p_spawn_player_missile(&mut self, source: u32, type_: u16) -> u32 {
         let si = source as usize;
-        let angle = self.thinkers[si].angle;
-        let slope = self.p_aim_line_attack(source, angle, 16 * 64 * FRACUNIT);
+        // ref P_SpawnPlayerMissile (p_mobj.c:1010-1045): aim at source->angle,
+        // retry at +1<<26, then -2<<26; if all miss, reset angle to source->angle
+        // and slope to 0. The port threw away the retry angles/slopes and always
+        // used source->angle with the attempt-1 slope, so a rocket whose first
+        // aim missed flew in the wrong direction.
+        let mut an = self.thinkers[si].angle;
+        let mut slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
         if self.linetarget.is_none() {
-            let an = angle.wrapping_add(1 << 26);
-            let _ = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
+            an = an.wrapping_add(1 << 26);
+            slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
             if self.linetarget.is_none() {
-                let an2 = an.wrapping_sub(2 << 26);
-                let _ = self.p_aim_line_attack(source, an2, 16 * 64 * FRACUNIT);
+                an = an.wrapping_sub(2 << 26);
+                slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
+            }
+            if self.linetarget.is_none() {
+                an = self.thinkers[si].angle;
+                slope = 0;
             }
         }
         let z = self.thinkers[si].z.wrapping_add(4 * 8 * FRACUNIT);
@@ -558,8 +579,8 @@ impl Engine {
             self.s_start_sound(si as i32, info.seesound);
         }
         self.thinkers[th as usize].target = Some(source);
-        self.thinkers[th as usize].angle = angle;
-        let an19 = angle >> ANGLETOFINESHIFT;
+        self.thinkers[th as usize].angle = an;
+        let an19 = an >> ANGLETOFINESHIFT;
         self.thinkers[th as usize].momx = fixed_mul(info.speed, finecosine(an19));
         self.thinkers[th as usize].momy = fixed_mul(info.speed, finesine(an19));
         self.thinkers[th as usize].momz = fixed_mul(info.speed, slope);
