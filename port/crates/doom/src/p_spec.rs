@@ -65,6 +65,25 @@ impl Engine {
         min
     }
 
+    /// `P_FindLowestCeilingSurrounding` (`p_spec.c:392`): the lowest
+    /// `ceilingheight` among the sectors adjacent to `sec`; `i32::MAX` when
+    /// `sec` has no two-sided neighbours. Mirrors the C's `INT_MAX` init.
+    pub fn p_find_lowest_ceiling_surrounding(&self, sec: usize) -> i32 {
+        let lvl = self.level.as_ref().unwrap();
+        let mut height = i32::MAX;
+        let linecount = lvl.sectors[sec].linecount as usize;
+        for i in 0..linecount {
+            let line = lvl.sectors[sec].lines[i];
+            if let Some(check) = self.get_next_sector(line, sec) {
+                let ch = lvl.sectors[check].ceilingheight;
+                if ch < height {
+                    height = ch;
+                }
+            }
+        }
+        height
+    }
+
     /// `P_SpawnSpecials` (`p_spec.c:1374`): init special sectors, line
     /// effects, and the active specials lists. Runs from `load_level` right
     /// after the thing loop (`p_setup.c:829`), after the ique reset
