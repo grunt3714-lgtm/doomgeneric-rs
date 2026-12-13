@@ -102,76 +102,83 @@ impl Engine {
 
     // ---- P_CheckAmmo ----
 
-    /// `P_CheckAmmo` (p_pspr.c).
-    pub fn p_check_ammo(&mut self) {
-        let p = self.consoleplayer as usize;
-        let mut useammo = 1;
-        if self.players[p].pendingweapon == WP_BFG {
-            useammo = DEH_BFG_CELLS_PER_SHOT;
+    /// `P_CheckAmmo` (p_pspr.c:152). Returns true if there is enough ammo to
+    /// fire; if not, picks the next weapon (sets `pendingweapon`) and lowers
+    /// the current weapon, returning false.
+    pub fn p_check_ammo(&mut self, player: u32) -> bool {
+        let p = player as usize;
+        let ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
+        // Minimal amount for one shot varies by weapon.
+        let count = if self.players[p].readyweapon == WP_BFG {
+            DEH_BFG_CELLS_PER_SHOT
+        } else if self.players[p].readyweapon == WP_SUPERSHOTGUN {
+            2 // Double barrel.
+        } else {
+            1 // Regular.
+        };
+        // Some weapons need no ammunition anyway; return if current amount is
+        // sufficient. (The || short-circuits so AM_NOAMMO, which is outside
+        // the ammo array bounds, is never indexed.)
+        if ammo == info::AM_NOAMMO || self.players[p].ammo[ammo as usize] >= count {
+            return true;
         }
-        if self.players[p].pendingweapon == WP_SUPERSHOTGUN {
-            useammo = 2;
-        }
-        if useammo > self.players[p].ammo[WEAPONINFO[self.players[p].pendingweapon as usize].ammo as usize] {
-            useammo = 0;
-        }
-        if useammo == 0 && self.players[p].readyweapon == WP_BFG {
-            if self.players[p].ammo[AM_MISL as usize] != 0 {
-                self.players[p].pendingweapon = WP_MISSILE;
-                return;
-            }
-            if self.players[p].ammo[AM_CELL as usize] >= DEH_BFG_CELLS_PER_SHOT {
-                return;
-            }
-        }
-        if self.players[p].readyweapon != WP_CHAINGUN
-            && self.players[p].ammo[AM_CLIP as usize] == 0
-        {
-            if self.players[p].weaponowned[WP_SUPERSHOTGUN as usize] != 0
-                && self.players[p].ammo[AM_SHELL as usize] >= 2
+        // Out of ammo: pick a weapon to change to (preference order per ref).
+        // The ref's `do { ... } while (pendingweapon == wp_nochange)` runs
+        // exactly once: every branch assigns a concrete weapon, so the
+        // wp_nochange retest is never true.
+        loop {
+            if self.players[p].weaponowned[WP_PLASMA as usize] != 0
+                && self.players[p].ammo[AM_CELL as usize] != 0
+                && self.gamemode != crate::stubs::MODE_SHAREWARE
+            {
+                self.players[p].pendingweapon = WP_PLASMA;
+            } else if self.players[p].weaponowned[WP_SUPERSHOTGUN as usize] != 0
+                && self.players[p].ammo[AM_SHELL as usize] > 2
+                && self.gamemode == crate::stubs::MODE_COMMERCIAL
             {
                 self.players[p].pendingweapon = WP_SUPERSHOTGUN;
-                return;
-            }
-            if self.players[p].weaponowned[WP_SHOTGUN as usize] != 0
+            } else if self.players[p].weaponowned[WP_CHAINGUN as usize] != 0
+                && self.players[p].ammo[AM_CLIP as usize] != 0
+            {
+                self.players[p].pendingweapon = WP_CHAINGUN;
+            } else if self.players[p].weaponowned[WP_SHOTGUN as usize] != 0
                 && self.players[p].ammo[AM_SHELL as usize] != 0
             {
                 self.players[p].pendingweapon = WP_SHOTGUN;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PLASMA as usize] != 0
-                && self.players[p].ammo[AM_CELL as usize] != 0
-            {
-                self.players[p].pendingweapon = WP_PLASMA;
-                return;
-            }
-            if self.players[p].weaponowned[WP_MISSILE as usize] != 0
+            } else if self.players[p].ammo[AM_CLIP as usize] != 0 {
+                self.players[p].pendingweapon = WP_PISTOL;
+            } else if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
+                self.players[p].pendingweapon = WP_CHAINSAW;
+            } else if self.players[p].weaponowned[WP_MISSILE as usize] != 0
                 && self.players[p].ammo[AM_MISL as usize] != 0
             {
                 self.players[p].pendingweapon = WP_MISSILE;
-                return;
-            }
-            if self.players[p].weaponowned[WP_FIST as usize] != 0 {
-                self.players[p].pendingweapon = WP_FIST;
-                return;
-            }
-            if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
-                self.players[p].pendingweapon = WP_CHAINSAW;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PISTOL as usize] != 0
-                && self.players[p].ammo[AM_CLIP as usize] != 0
+            } else if self.players[p].weaponowned[WP_BFG as usize] != 0
+                && self.players[p].ammo[AM_CELL as usize] > 40
+                && self.gamemode != crate::stubs::MODE_SHAREWARE
             {
-                self.players[p].pendingweapon = WP_PISTOL;
-                return;
+                self.players[p].pendingweapon = WP_BFG;
+            } else {
+                // If everything fails.
+                self.players[p].pendingweapon = WP_FIST;
+            }
+            if self.players[p].pendingweapon != WP_NOCHANGE {
+                break;
             }
         }
+        // Now set the appropriate weapon overlay.
+        let downstate = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
+        self.p_set_psprite(PS_WEAPON, downstate);
+        false
     }
 
     // ---- P_FireWeapon / P_DropWeapon ----
 
-    /// `P_FireWeapon` (p_pspr.c).
+    /// `P_FireWeapon` (p_pspr.c:237).
     pub fn p_fire_weapon(&mut self, player: u32) {
+        if !self.p_check_ammo(player) {
+            return;
+        }
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
         let atkstate = WEAPONINFO[self.players[p].readyweapon as usize].atkstate;
@@ -250,34 +257,27 @@ impl Engine {
         self.players[p].psprites[PS_WEAPON].sy = sy;
     }
 
-    /// `A_ReFire` (p_pspr.c).
+    /// `A_ReFire` (p_pspr.c:334).
     pub fn a_re_fire(&mut self, player: u32) {
         let p = player as usize;
-        if self.players[p].cmd.buttons & BT_ATTACK != 0 && self.players[p].refire == 0 {
+        // check for fire; if a weapon change is pending, let it go through
+        // instead.
+        if self.players[p].cmd.buttons & BT_ATTACK != 0
+            && self.players[p].pendingweapon == WP_NOCHANGE
+            && self.players[p].health != 0
+        {
+            self.players[p].refire += 1;
             self.p_fire_weapon(player);
-            self.players[p].refire = 1;
+        } else {
+            self.players[p].refire = 0;
+            self.p_check_ammo(player);
         }
     }
 
-    /// `A_CheckReload` (p_pspr.c).
+    /// `A_CheckReload` (p_pspr.c:356). The ref's body is just `P_CheckAmmo`
+    /// (the `#if 0` DSNR block is disabled).
     pub fn a_check_reload(&mut self, player: u32) {
-        let p = player as usize;
-        let w = self.players[p].readyweapon;
-        if self.players[p].ammo[WEAPONINFO[w as usize].ammo as usize] == 0 {
-            if self.players[p].weaponowned[WP_FIST as usize] != 0 {
-                self.players[p].pendingweapon = WP_FIST;
-                return;
-            }
-            if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
-                self.players[p].pendingweapon = WP_CHAINSAW;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PISTOL as usize] != 0
-                && self.players[p].ammo[AM_CLIP as usize] != 0
-            {
-                self.players[p].pendingweapon = WP_PISTOL;
-            }
-        }
+        self.p_check_ammo(player);
     }
 
     /// `A_Lower` (p_pspr.c).
