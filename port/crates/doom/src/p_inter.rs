@@ -28,10 +28,10 @@ use crate::tables_math::{finesine, finecosine, point_to_angle2, ANG180, ANGLETOF
 /// `deh_megasphere_health` (deh_misc.h).
 pub const DEH_GREEN_ARMOR_CLASS: i32 = 1;
 pub const DEH_BLUE_ARMOR_CLASS: i32 = 2;
-pub const DEH_MAX_HEALTH: i32 = 100;
+pub const DEH_MAX_HEALTH: i32 = 200;
 pub const DEH_MAX_ARMOR: i32 = 200;
-pub const DEH_SOULSPHERE_HEALTH: i32 = 50;
-pub const DEH_MAX_SOULSPHERE: i32 = 150;
+pub const DEH_SOULSPHERE_HEALTH: i32 = 100;
+pub const DEH_MAX_SOULSPHERE: i32 = 200;
 pub const DEH_MEGASPHERE_HEALTH: i32 = 200;
 /// `deh_bfg_cells_per_shot` (p_pspr.c).
 pub const DEH_BFG_CELLS_PER_SHOT: i32 = 40;
@@ -76,12 +76,12 @@ pub const GOTSHOTGUN: &str = "You got the shotgun!";
 pub const GOTSHOTGUN2: &str = "You got the super shotgun!";
 
 /// `it_bluecard .. it_redskull` (doomdef.h:90).
-const IT_BLUECARD: i32 = 0;
-const IT_YELLOWCARD: i32 = 1;
-const IT_REDCARD: i32 = 2;
-const IT_BLUESKULL: i32 = 3;
-const IT_YELLOWSKULL: i32 = 4;
-const IT_REDSKULL: i32 = 5;
+pub const IT_BLUECARD: i32 = 0;
+pub const IT_YELLOWCARD: i32 = 1;
+pub const IT_REDCARD: i32 = 2;
+pub const IT_BLUESKULL: i32 = 3;
+pub const IT_YELLOWSKULL: i32 = 4;
+pub const IT_REDSKULL: i32 = 5;
 
 impl Engine {
     /// `P_GiveAmmo` (p_inter.c:66). `num` is a count of clip loads, not an
@@ -272,7 +272,11 @@ impl Engine {
     }
 
     /// `P_TouchSpecialThing` (p_inter.c:331).
-    pub fn p_touch_special_thing(&mut self, toucher: u32, special: u32) {
+    // Param order matches the ref `P_TouchSpecialThing (mobj_t* special, mobj_t*
+    // toucher)` (p_inter.c): special = the item, toucher = the mover. The call
+    // site passes (thing, self.tmthing) = (item, mover), mirroring the ref's
+    // `P_TouchSpecialThing (thing, tmthing)`.
+    pub fn p_touch_special_thing(&mut self, special: u32, toucher: u32) {
         let delta = self.thinkers[special as usize]
             .z
             .wrapping_sub(self.thinkers[toucher as usize].z);
@@ -691,6 +695,9 @@ impl Engine {
         }
         if self.thinkers[ti].health <= 0 {
             return;
+        }
+        if std::env::var_os("DOOM1771_COMBAT").is_some() {
+            eprintln!("COMBAT dmg lt={} target={} dmg={}", self.leveltime, target, damage);
         }
         if self.thinkers[ti].flags & MF_SKULLFLY != 0 {
             self.thinkers[ti].momx = 0;

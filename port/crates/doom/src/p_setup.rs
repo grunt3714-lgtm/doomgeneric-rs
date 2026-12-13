@@ -236,6 +236,11 @@ pub struct Sector {
     pub linecount: i32,
     /// `lines`: indices into [`Level::lines`] (the C's `line_t**`).
     pub lines: Vec<usize>,
+    /// `specialdata` (p_spec.h): the thinker currently animating this sector
+    /// — a plat today (task 1771); doors/floors/ceilings join it in the
+    /// follow-up chunks. Sectors with it set are skipped by `EV_DoPlat` and
+    /// `EV_StartLightStrobing`; `P_RemoveActivePlat` clears it.
+    pub specialdata: Option<u32>,
 }
 
 /// A subsector (r_defs.h `subsector_t`): a convex BSP leaf listing segs.

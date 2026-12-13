@@ -47,6 +47,17 @@ impl Engine {
             let st = &STATES[state.unwrap() as usize];
             self.players[p].psprites[pos].state = state;
             self.players[p].psprites[pos].tics = st.tics;
+            // `P_SetPsprite` (p_pspr.c:66-70): a state with `misc1` set carries an
+            // explicit psprite coordinate (`misc1`/`misc2` << FRACBITS into sx/sy).
+            // Shift through i64 like p_setup::fx so the sign-extend-then-shift can
+            // never trip a debug overflow check; the result fits i32 for the
+            // short-range values the INFO lump stores here.
+            if st.misc1 != 0 {
+                self.players[p].psprites[pos].sx =
+                    ((st.misc1 as i64) << crate::p_setup::FRACBITS) as i32;
+                self.players[p].psprites[pos].sy =
+                    ((st.misc2 as i64) << crate::p_setup::FRACBITS) as i32;
+            }
             if st.action != Action::NULL {
                 self.p_do_psprite_action(pu, st.action);
             }
@@ -67,6 +78,25 @@ impl Engine {
             Action::A_Lower => self.a_lower(p),
             Action::A_Raise => self.a_raise(p),
             Action::A_GunFlash => self.a_gun_flash(p),
+            Action::A_WeaponReady => self.a_weapon_ready(p),
+            Action::A_ReFire => self.a_re_fire(p),
+            Action::A_CheckReload => self.a_check_reload(p),
+            // Weapon-fire actions ride PSprite states (the atkstate chain
+            // P_FireWeapon sets), so they must dispatch here too -- the mobj
+            // dispatcher in p_enemy.rs never sees them. Before this, every
+            // fire action fell into `_ => {}` and the port could not fire.
+            Action::A_Punch => self.a_punch(p),
+            Action::A_Saw => self.a_saw(p),
+            Action::A_FirePistol => self.a_fire_pistol(p),
+            Action::A_FireShotgun => self.a_fire_shotgun(p),
+            Action::A_FireShotgun2 => self.a_fire_shotgun2(p),
+            Action::A_FireCGun => self.a_fire_cgun(p),
+            Action::A_FireMissile => self.a_fire_missile(p),
+            Action::A_FirePlasma => self.a_fire_plasma(p),
+            Action::A_FireBFG => self.a_fire_bfg(p),
+            Action::A_Light0 => self.a_light(p, 0),
+            Action::A_Light1 => self.a_light(p, 1),
+            Action::A_Light2 => self.a_light(p, 2),
             _ => {}
         }
     }
@@ -99,76 +129,83 @@ impl Engine {
 
     // ---- P_CheckAmmo ----
 
-    /// `P_CheckAmmo` (p_pspr.c).
-    pub fn p_check_ammo(&mut self) {
-        let p = self.consoleplayer as usize;
-        let mut useammo = 1;
-        if self.players[p].pendingweapon == WP_BFG {
-            useammo = DEH_BFG_CELLS_PER_SHOT;
+    /// `P_CheckAmmo` (p_pspr.c:152). Returns true if there is enough ammo to
+    /// fire; if not, picks the next weapon (sets `pendingweapon`) and lowers
+    /// the current weapon, returning false.
+    pub fn p_check_ammo(&mut self, player: u32) -> bool {
+        let p = player as usize;
+        let ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
+        // Minimal amount for one shot varies by weapon.
+        let count = if self.players[p].readyweapon == WP_BFG {
+            DEH_BFG_CELLS_PER_SHOT
+        } else if self.players[p].readyweapon == WP_SUPERSHOTGUN {
+            2 // Double barrel.
+        } else {
+            1 // Regular.
+        };
+        // Some weapons need no ammunition anyway; return if current amount is
+        // sufficient. (The || short-circuits so AM_NOAMMO, which is outside
+        // the ammo array bounds, is never indexed.)
+        if ammo == info::AM_NOAMMO || self.players[p].ammo[ammo as usize] >= count {
+            return true;
         }
-        if self.players[p].pendingweapon == WP_SUPERSHOTGUN {
-            useammo = 2;
-        }
-        if useammo > self.players[p].ammo[WEAPONINFO[self.players[p].pendingweapon as usize].ammo as usize] {
-            useammo = 0;
-        }
-        if useammo == 0 && self.players[p].readyweapon == WP_BFG {
-            if self.players[p].ammo[AM_MISL as usize] != 0 {
-                self.players[p].pendingweapon = WP_MISSILE;
-                return;
-            }
-            if self.players[p].ammo[AM_CELL as usize] >= DEH_BFG_CELLS_PER_SHOT {
-                return;
-            }
-        }
-        if self.players[p].readyweapon != WP_CHAINGUN
-            && self.players[p].ammo[AM_CLIP as usize] == 0
-        {
-            if self.players[p].weaponowned[WP_SUPERSHOTGUN as usize] != 0
-                && self.players[p].ammo[AM_SHELL as usize] >= 2
+        // Out of ammo: pick a weapon to change to (preference order per ref).
+        // The ref's `do { ... } while (pendingweapon == wp_nochange)` runs
+        // exactly once: every branch assigns a concrete weapon, so the
+        // wp_nochange retest is never true.
+        loop {
+            if self.players[p].weaponowned[WP_PLASMA as usize] != 0
+                && self.players[p].ammo[AM_CELL as usize] != 0
+                && self.gamemode != crate::stubs::MODE_SHAREWARE
+            {
+                self.players[p].pendingweapon = WP_PLASMA;
+            } else if self.players[p].weaponowned[WP_SUPERSHOTGUN as usize] != 0
+                && self.players[p].ammo[AM_SHELL as usize] > 2
+                && self.gamemode == crate::stubs::MODE_COMMERCIAL
             {
                 self.players[p].pendingweapon = WP_SUPERSHOTGUN;
-                return;
-            }
-            if self.players[p].weaponowned[WP_SHOTGUN as usize] != 0
+            } else if self.players[p].weaponowned[WP_CHAINGUN as usize] != 0
+                && self.players[p].ammo[AM_CLIP as usize] != 0
+            {
+                self.players[p].pendingweapon = WP_CHAINGUN;
+            } else if self.players[p].weaponowned[WP_SHOTGUN as usize] != 0
                 && self.players[p].ammo[AM_SHELL as usize] != 0
             {
                 self.players[p].pendingweapon = WP_SHOTGUN;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PLASMA as usize] != 0
-                && self.players[p].ammo[AM_CELL as usize] != 0
-            {
-                self.players[p].pendingweapon = WP_PLASMA;
-                return;
-            }
-            if self.players[p].weaponowned[WP_MISSILE as usize] != 0
+            } else if self.players[p].ammo[AM_CLIP as usize] != 0 {
+                self.players[p].pendingweapon = WP_PISTOL;
+            } else if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
+                self.players[p].pendingweapon = WP_CHAINSAW;
+            } else if self.players[p].weaponowned[WP_MISSILE as usize] != 0
                 && self.players[p].ammo[AM_MISL as usize] != 0
             {
                 self.players[p].pendingweapon = WP_MISSILE;
-                return;
-            }
-            if self.players[p].weaponowned[WP_FIST as usize] != 0 {
-                self.players[p].pendingweapon = WP_FIST;
-                return;
-            }
-            if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
-                self.players[p].pendingweapon = WP_CHAINSAW;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PISTOL as usize] != 0
-                && self.players[p].ammo[AM_CLIP as usize] != 0
+            } else if self.players[p].weaponowned[WP_BFG as usize] != 0
+                && self.players[p].ammo[AM_CELL as usize] > 40
+                && self.gamemode != crate::stubs::MODE_SHAREWARE
             {
-                self.players[p].pendingweapon = WP_PISTOL;
-                return;
+                self.players[p].pendingweapon = WP_BFG;
+            } else {
+                // If everything fails.
+                self.players[p].pendingweapon = WP_FIST;
+            }
+            if self.players[p].pendingweapon != WP_NOCHANGE {
+                break;
             }
         }
+        // Now set the appropriate weapon overlay.
+        let downstate = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
+        self.p_set_psprite(PS_WEAPON, downstate);
+        false
     }
 
     // ---- P_FireWeapon / P_DropWeapon ----
 
-    /// `P_FireWeapon` (p_pspr.c).
+    /// `P_FireWeapon` (p_pspr.c:237).
     pub fn p_fire_weapon(&mut self, player: u32) {
+        if !self.p_check_ammo(player) {
+            return;
+        }
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
         let atkstate = WEAPONINFO[self.players[p].readyweapon as usize].atkstate;
@@ -217,64 +254,63 @@ impl Engine {
         {
             self.s_start_sound(p as i32, info::sfx_sawidl);
         }
-        if self.players[p].pendingweapon != WP_NOCHANGE {
-            if self.players[p].weaponowned[self.players[p].pendingweapon as usize] != 0 {
-                self.p_check_ammo();
-            }
-            if self.players[p].pendingweapon != WP_NOCHANGE {
-                self.players[p].readyweapon = self.players[p].pendingweapon;
-            }
-            self.p_bring_up_weapon(player);
+        // check for change
+        //  if player is dead, put the weapon away
+        if self.players[p].pendingweapon != WP_NOCHANGE || self.players[p].health == 0 {
+            let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
+            self.p_set_psprite(PS_WEAPON, state);
             return;
         }
+        // check for fire
+        //  the missile launcher and bfg do not auto fire
         if self.players[p].cmd.buttons & BT_ATTACK != 0 {
-            if !self.players[p].attackdown {
+            if !self.players[p].attackdown
+                || (self.players[p].readyweapon != WP_MISSILE
+                    && self.players[p].readyweapon != WP_BFG)
+            {
+                if std::env::var_os("DOOM1771_COMBAT").is_some() {
+                    eprintln!(
+                        "COMBAT edge lt={} wp={} ad={}",
+                        self.leveltime, self.players[p].readyweapon, self.players[p].attackdown
+                    );
+                }
                 self.players[p].attackdown = true;
                 self.p_fire_weapon(player);
+                return;
             }
         } else {
             self.players[p].attackdown = false;
         }
-        let angle = (FINEANGLES / 20 * self.leveltime) & FINEMASK;
-        let mut bob = self.players[p].bob;
-        if self.players[p].playerstate == PST_DEAD {
-            bob = -bob;
-        }
-        self.p_calc_swing();
+        // bob the weapon based on movement speed
+        let angle = (128 * self.leveltime) & FINEMASK;
+        let bob = self.players[p].bob;
         let sx = FRACUNIT + fixed_mul(bob, finecosine(angle));
         let sy = WEAPONTOP + fixed_mul(bob, finesine(angle & (FINEANGLES / 2 - 1)));
         self.players[p].psprites[PS_WEAPON].sx = sx;
-        self.players[p].psprites[PS_WEAPON].sy = sy + self.swingy;
+        self.players[p].psprites[PS_WEAPON].sy = sy;
     }
 
-    /// `A_ReFire` (p_pspr.c).
+    /// `A_ReFire` (p_pspr.c:334).
     pub fn a_re_fire(&mut self, player: u32) {
         let p = player as usize;
-        if self.players[p].cmd.buttons & BT_ATTACK != 0 && self.players[p].refire == 0 {
+        // check for fire; if a weapon change is pending, let it go through
+        // instead.
+        if self.players[p].cmd.buttons & BT_ATTACK != 0
+            && self.players[p].pendingweapon == WP_NOCHANGE
+            && self.players[p].health != 0
+        {
+            self.players[p].refire += 1;
             self.p_fire_weapon(player);
-            self.players[p].refire = 1;
+        } else {
+            self.players[p].refire = 0;
+            self.p_check_ammo(player);
         }
     }
 
-    /// `A_CheckReload` (p_pspr.c).
+    /// `A_CheckReload` (p_pspr.c:356). The ref's body is just `P_CheckAmmo`
+    /// (the `#if 0` DSNR block is disabled).
     pub fn a_check_reload(&mut self, player: u32) {
-        let p = player as usize;
-        let w = self.players[p].readyweapon;
-        if self.players[p].ammo[WEAPONINFO[w as usize].ammo as usize] == 0 {
-            if self.players[p].weaponowned[WP_FIST as usize] != 0 {
-                self.players[p].pendingweapon = WP_FIST;
-                return;
-            }
-            if self.players[p].weaponowned[WP_CHAINSAW as usize] != 0 {
-                self.players[p].pendingweapon = WP_CHAINSAW;
-                return;
-            }
-            if self.players[p].weaponowned[WP_PISTOL as usize] != 0
-                && self.players[p].ammo[AM_CLIP as usize] != 0
-            {
-                self.players[p].pendingweapon = WP_PISTOL;
-            }
-        }
+        self.p_check_ammo(player);
     }
 
     /// `A_Lower` (p_pspr.c).
@@ -282,16 +318,25 @@ impl Engine {
         let p = player as usize;
         let mut sy = self.players[p].psprites[PS_WEAPON].sy;
         sy += LOWERSPEED;
-        if sy > WEAPONBOTTOM {
-            sy = WEAPONBOTTOM;
-            if self.players[p].playerstate == PST_DEAD {
-                // stay down
-            } else {
-                let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
-                self.p_set_psprite(PS_WEAPON, state);
-            }
-        }
         self.players[p].psprites[PS_WEAPON].sy = sy;
+        // still lowering
+        if sy < WEAPONBOTTOM {
+            return;
+        }
+        // player is dead: stay down
+        if self.players[p].playerstate == PST_DEAD {
+            self.players[p].psprites[PS_WEAPON].sy = WEAPONBOTTOM;
+            return;
+        }
+        // out of health: holster the weapon
+        if self.players[p].health == 0 {
+            self.p_set_psprite(PS_WEAPON, None);
+            return;
+        }
+        // the old weapon has been lowered off the screen, so change the weapon
+        // and start raising it
+        self.players[p].readyweapon = self.players[p].pendingweapon;
+        self.p_bring_up_weapon(player);
     }
 
     /// `A_Raise` (p_pspr.c).
@@ -326,8 +371,11 @@ impl Engine {
             damage *= 10;
         }
         let mo = self.players[p].mo.unwrap() as u32;
-        let angle = self.thinkers[mo as usize].angle;
-        self.p_line_attack(mo, angle, MELEERANGE, 0, damage);
+        // ref: angle += (P_Random()-P_Random())<<18, then slope via P_AimLineAttack
+        let angle = self.thinkers[mo as usize].angle
+            + ((self.random.p_random() - self.random.p_random()) << 18);
+        let slope = self.p_aim_line_attack(mo, angle, MELEERANGE);
+        self.p_line_attack(mo, angle, MELEERANGE, slope, damage);
         if self.linetarget.is_some() {
             self.thinkers[mo as usize].angle = point_to_angle2(
                 self.thinkers[mo as usize].x,
@@ -385,7 +433,7 @@ impl Engine {
         self.decrease_ammo(player, AM_MISL, 1);
         let mo = self.players[p].mo.unwrap() as u32;
         self.p_spawn_player_missile(mo, info::MT_ROCKET);
-        self.s_start_sound(p as i32, info::sfx_rlaunc);
+        // ref A_FireMissile plays no sound here; the missile's own states do
     }
 
     /// `A_FireBFG` (p_pspr.c).
@@ -400,15 +448,13 @@ impl Engine {
     pub fn a_fire_plasma(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(
-            mo,
-            WEAPONINFO[self.players[p].readyweapon as usize].flashstate,
-        );
-        self.p_spawn_player_missile(mo, info::MT_PLASMA);
         self.decrease_ammo(player, AM_CELL, 1);
-        if self.random.p_random() & 1 != 0 {
-            self.s_start_sound(p as i32, info::sfx_plasma);
-        }
+        // ref: the P_Random is for the flash-state offset (flashstate+(P&1)),
+        // not a sound chance; then the missile spawns. No mobj-state change.
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        let off = (self.random.p_random() & 1) as u16;
+        self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(off)));
+        self.p_spawn_player_missile(mo, info::MT_PLASMA);
     }
 
     // ---- bullets ----
@@ -437,31 +483,49 @@ impl Engine {
     fn p_gun_shot(&mut self, player: u32, accurate: bool, damage: i32, sfx: i32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref P_GunShot rolls damage FIRST, then (if !accurate) the spread:
+        // damage = 5*(P_Random()%3+1); angle += (P_Random()-P_Random())<<18.
+        let roll = self.random.p_random() % 3 + 1;
+        let damage = damage * roll;
         let angle = if accurate {
             self.thinkers[mo as usize].angle
         } else {
             self.thinkers[mo as usize].angle + ((self.random.p_random() - self.random.p_random()) << 18)
         };
-        let damage = damage * (self.random.p_random() % 3 + 1);
-        self.p_line_attack(mo, angle, MISSILERANGE, 0, damage);
+        if std::env::var_os("DOOM1771_COMBAT").is_some() {
+            eprintln!(
+                "COMBAT gun_shot lt={} acc={} roll={} dmg={} slope={}",
+                self.leveltime, accurate, roll, damage, self.bulletslope
+            );
+        }
+        self.p_line_attack(mo, angle, MISSILERANGE, self.bulletslope, damage);
         self.s_start_sound(p as i32, sfx);
     }
 
     /// `A_FirePistol` (p_pspr.c).
     pub fn a_fire_pistol(&mut self, player: u32) {
+        if std::env::var_os("DOOM1771_COMBAT").is_some() {
+            eprintln!("COMBAT fire_pistol lt={}", self.leveltime);
+        }
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
-        self.p_gun_shot(player, true, 5, info::sfx_pistol);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.bulletslope = self.p_bullet_slope(mo);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
     }
 
     /// `A_FireShotgun` (p_pspr.c).
     pub fn a_fire_shotgun(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 1);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..7 {
             self.p_gun_shot(player, false, 5, info::sfx_shotgn);
         }
@@ -471,15 +535,18 @@ impl Engine {
     pub fn a_fire_shotgun2(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
-        self.p_set_mobj_state(mo, WEAPONINFO[self.players[p].readyweapon as usize].flashstate);
-        self.decrease_ammo(player, AM_SHELL, 1);
-        let angle = self.thinkers[mo as usize].angle;
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
+        self.decrease_ammo(player, AM_SHELL, 2);
+        let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
+        self.p_set_psprite(PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..20 {
-            let angle = angle.wrapping_add((self.random.p_random() - self.random.p_random()) << 19);
+            // ref order per pellet: damage roll, angle spread, slope spread
+            let dmg = 5 * (self.random.p_random() % 3 + 1);
+            let angle = self.thinkers[mo as usize].angle
+                + ((self.random.p_random() - self.random.p_random()) << 19);
             let slope = self.bulletslope
                 + ((self.random.p_random() - self.random.p_random()) << 5);
-            let dmg = 5 * (self.random.p_random() % 3 + 1);
             self.p_line_attack(mo, angle, MISSILERANGE, slope, dmg);
         }
         self.s_start_sound(p as i32, info::sfx_dshtgn);
@@ -488,13 +555,20 @@ impl Engine {
     /// `A_FireCGun` (p_pspr.c).
     pub fn a_fire_cgun(&mut self, player: u32) {
         let p = player as usize;
+        // ref re-checks ammo here: refire can re-enter without p_check_ammo
+        let ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
+        if self.players[p].ammo[ammo as usize] == 0 {
+            return;
+        }
+        let mo = self.players[p].mo.unwrap() as u32;
+        self.p_set_mobj_state(mo, S_PLAY_ATK2);
+        self.decrease_ammo(player, AM_CLIP, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         let st = self.players[p].psprites[PS_WEAPON].state.unwrap_or(S_CHAIN1);
         let offset = (st as i32) - (S_CHAIN1 as i32);
-        self.p_set_psprite(PS_WEAPON, Some(flashstate.wrapping_add(offset as u16)));
-        self.decrease_ammo(player, AM_CLIP, 1);
-        let dmg = 5 * (self.random.p_random() % 3 + 1);
-        self.p_gun_shot(player, false, dmg, info::sfx_pistol);
+        self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(offset as u16)));
+        self.bulletslope = self.p_bullet_slope(mo);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
     }
 
     // ---- lights ----

@@ -187,6 +187,10 @@ pub struct Thinker {
     pub reactiontime: i32,
     pub threshold: i32,
     // ---- full mobj_t fields (p_mobj.h); not read by the state hash ----
+    /// `mo->lastlook` (p_mobj.h): player-scan cursor, seeded from `P_Random`
+    /// by `P_SpawnMobj`. Not hashed, but the `P_Random` call keeps
+    /// `prndindex` in lockstep with the reference for every spawned mobj.
+    pub lastlook: i32,
     /// `mo->radius` (fixed_t).
     pub radius: i32,
     /// `mo->height` (fixed_t).
@@ -215,6 +219,84 @@ pub struct Thinker {
     pub bnext: Option<u32>,
     /// `mo->bprev - thinkers` (None = NULL).
     pub bprev: Option<u32>,
+    // ---- specials thinker (p_spec.c / p_lights.c / ...) ----
+    /// Specials thinker kind (1 = lightflash, 2 = strobe, 3 = glow,
+    /// 4 = fireflicker; doors/plats/floors/ceilings to follow). `None` =
+    /// not a specials thinker. Specials thinkers are never state-hashed
+    /// (the hash only walks `P_MobjThinker` thinkers); their hashed effect
+    /// is through `sector.lightlevel` / `sector.special`.
+    pub spec: Option<i32>,
+    /// Sector index (into `level.sectors`) the specials thinker acts on.
+    pub spec_sector: Option<usize>,
+    /// Shared light-specials data: min/max lightlevel, countdown, strobe
+    /// dark/bright durations, glow direction.
+    pub spec_minlight: i32,
+    pub spec_maxlight: i32,
+    pub spec_count: i32,
+    pub spec_darktime: i32,
+    pub spec_brighttime: i32,
+    pub spec_direction: i32,
+
+    // ---- plat thinker (task 1771, p_plats.c) ----
+    /// `plat->sector`: the sector whose floor this plat moves.
+    pub plat_sector: Option<usize>,
+    /// `plat->speed`.
+    pub plat_speed: i32,
+    /// `plat->low`: bottom destination (downWaitUpStay family).
+    pub plat_low: i32,
+    /// `plat->high`: top destination.
+    pub plat_high: i32,
+    /// `plat->wait`: tics to wait at each end.
+    pub plat_wait: i32,
+    /// `plat->count`: the waiting countdown.
+    pub plat_count: i32,
+    /// `plat->status`: PLAT_UP / PLAT_DOWN / PLAT_WAITING / PLAT_IN_STASIS.
+    pub plat_status: i32,
+    /// `plat->oldstatus`: the status EV_StopPlat saved.
+    pub plat_oldstatus: i32,
+    /// `plat->crush`.
+    pub plat_crush: bool,
+    /// `plat->tag`.
+    pub plat_tag: i32,
+    /// `plat->type`: PLAT_PERPETUAL / PLAT_DWUS / PLAT_RAISECHANGE /
+    /// PLAT_RAISENEAREST / PLAT_BLAZE.
+    pub plat_type: i32,
+
+    // ---- door thinker (task 1771, p_doors.c) ----
+    /// `door->sector`: the sector whose ceiling this door moves.
+    pub door_sector: Option<usize>,
+    /// `door->type`: VLD_* (`vldoor_e`, p_spec.h).
+    pub door_type: i32,
+    /// `door->direction`: 0 waiting at top, 1 up, -1 down, 2 initial wait
+    /// (the raise-in-5-minutes door).
+    pub door_direction: i32,
+    /// `door->speed` (fixed per tic; VDOORSPEED or VDOORSPEED*4).
+    pub door_speed: i32,
+    /// `door->topheight`: the ceiling destination.
+    pub door_topheight: i32,
+    /// `door->topwait`: VDOORWAIT tics at the top (raise/close doors).
+    pub door_topwait: i32,
+    /// `door->topcountdown`: tics left in a wait state.
+    pub door_topcountdown: i32,
+
+    // ---- floor thinker (task 1771, p_floor.c) ----
+    /// `floor->sector`: the sector whose floor this thinker moves.
+    pub floor_sector: Option<usize>,
+    /// `floor->type`: FLOOR_* (`floor_e`, p_spec.h).
+    pub floor_type: i32,
+    /// `floor->crush`: whether the floor crushes what it rises into.
+    pub floor_crush: bool,
+    /// `floor->direction`: -1 lowering, 1 raising.
+    pub floor_direction: i32,
+    /// `floor->newspecial`: sector special restored at the destination
+    /// (lowerAndChange / donutRaise).
+    pub floor_newspecial: i32,
+    /// `floor->texture`: floorpic restored at the destination.
+    pub floor_texture: i32,
+    /// `floor->floordestheight`: the floor destination.
+    pub floor_destheight: i32,
+    /// `floor->speed` (fixed per tic; FLOORSPEED or FLOORSPEED*4).
+    pub floor_speed: i32,
 }
 
 /// One sector as the state hash reads it. `numsectors` is 0 at the title.
@@ -245,16 +327,23 @@ impl Engine {
     pub fn g_ticker(&mut self) {
         for i in 0..MAXPLAYERS {
             if self.playeringame[i] && self.players[i].playerstate == PST_REBORN {
-                // G_DoReborn is level play; a reborn player at the title
-                // screen would mean the engine left the title path.
-                self.i_error("G_Ticker: G_DoReborn unimplemented (level play)");
+                self.g_do_reborn(i as i32);
             }
         }
 
-        // The gameaction switch: only ga_nothing exists at the title screen.
-        match self.gameaction {
-            GA_NOTHING => {}
-            _ => self.i_error("G_Ticker: gameaction unimplemented (level play)"),
+        // do things to change the game state (g_game.c:866): the C loops
+        // until the action clears itself.
+        while self.gameaction != GA_NOTHING {
+            match self.gameaction {
+                GA_NOTHING => break,
+                GA_LOADLEVEL => self.g_do_load_level(),
+                GA_PLAYDEMO => self.g_do_play_demo(),
+                // ga_newgame (-warp / new game), save / load / level-exit /
+                // victory / screenshot are other tasks' engines (play, 1048,
+                // finale); none fires from an attract demo, so they are
+                // marked rather than guessed.
+                _ => self.i_error("G_Ticker: gameaction unimplemented (level play)"),
+            }
         }
 
         for i in 0..MAXPLAYERS {
@@ -262,13 +351,17 @@ impl Engine {
                 continue;
             }
             // memcpy(cmd, &netcmds[i], sizeof(ticcmd_t))
-            self.players[i].cmd = self.netcmds[i];
-            let cmd = self.players[i].cmd;
-            // G_ReadDemoTiccmd / G_WriteDemoTiccmd: demoplayback/demorecording
-            // are false at the title screen.
+            let mut cmd = self.netcmds[i];
+            // G_ReadDemoTiccmd overwrites the command from the demo buffer
+            // while a demo plays; demoplayback is false at the title screen.
+            if self.demoplayback {
+                self.g_read_demo_ticcmd(&mut cmd);
+            }
+            // G_WriteDemoTiccmd: demorecording is false here.
             if cmd.forwardmove as i32 > TURBOTHRESHOLD {
                 self.turbodetected[i] = true;
             }
+            self.players[i].cmd = cmd;
             // The "is turbo!" message block and the netgame consistancy
             // check are level/net play; the title ticcmd is zeroed and
             // netgame is false, so neither can fire here.
@@ -312,7 +405,16 @@ impl Engine {
 
         self.oldgamestate = self.gamestate;
         match self.gamestate {
-            GS_LEVEL => self.p_ticker(),
+            GS_LEVEL => {
+                self.p_ticker();
+                // C G_Ticker GS_LEVEL (g_game.c:1007): P_Ticker(); ST_Ticker();
+                // AM_Ticker(); HU_Ticker(). ST_Ticker's only hash-relevant
+                // effect is st_randomnumber = M_Random() (st_stuff.c:928),
+                // which advances rndindex; the status bar itself is not
+                // ported. AM/HU tickers use no randomness and touch no
+                // hashed state, so they are elided here.
+                self.random.m_random();
+            }
             GS_DEMOSCREEN => self.d_page_ticker(),
             GS_INTERMISSION => self.i_error("G_Ticker: WI_Ticker unimplemented"),
             GS_FINALE => self.i_error("G_Ticker: F_Ticker unimplemented"),
@@ -419,6 +521,390 @@ impl Engine {
             None
         } else {
             Some(self.events.remove(0))
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Demo playback and level load (g_game.c): the attract loop's demos and
+    // the game loop they drive. Task 1771.
+    // ---------------------------------------------------------------------
+
+    /// `M_CheckParm` (m_misc.c): the index of `parm` in `myargv`, else 0.
+    pub fn m_check_parm(&self, parm: &str) -> i32 {
+        for (i, a) in self.args.iter().enumerate() {
+            if a == parm {
+                return i as i32;
+            }
+        }
+        0
+    }
+
+    /// `G_VanillaVersionCode` (g_game.c:2040): the demo version byte this
+    /// build expects. `exe_doom_1_2` is an error; 1.666/1.7/1.8 map to
+    /// 106/107/108; everything else (1.9 and all variants) is 109.
+    fn g_vanilla_version_code(&self) -> i32 {
+        match self.gameversion {
+            crate::stubs::EXE_DOOM_1_2 => {
+                self.i_error("Doom 1.2 does not have a version code!")
+            }
+            crate::stubs::EXE_DOOM_1_666 => 106,
+            crate::stubs::EXE_DOOM_1_7 => 107,
+            // The port's GameVersion table has no separate 1.8 entry; any
+            // other version (1.9, ultimate, final, ...) reads as v1.9 = 109.
+            _ => 109,
+        }
+    }
+
+    /// `G_DoPlayDemo` (g_game.c:2152): start playing `defdemoname`. Caches
+    /// the demo lump, reads its 12+4-byte header into the game globals, then
+    /// `G_InitNew`s into the recorded map and flags demo playback.
+    pub fn g_do_play_demo(&mut self) {
+        self.gameaction = GA_NOTHING;
+
+        // demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC);
+        let lump = self
+            .wads
+            .cache_lump_name(self.defdemoname.as_bytes(), crate::w_wad::PU_STATIC);
+        let len = self.wads.lump_length(lump).max(0) as usize;
+        self.demobuffer = self.wads.lump_data(lump)[..len].to_vec();
+        self.demo_p = 0;
+        self.demoend = self.demobuffer.len();
+
+        let mut p = 0usize;
+        let mut next = |p: &mut usize| -> u8 {
+            let b = self.demobuffer.get(*p).copied().unwrap_or(0);
+            *p += 1;
+            b
+        };
+
+        // demoversion = *demo_p++;
+        let demoversion = next(&mut p) as i32;
+        if demoversion == self.g_vanilla_version_code() {
+            self.longtics = false;
+        } else if demoversion == 111 {
+            // DOOM_191_VERSION (doomdef.h): cph's v1.91 recorder.
+            self.longtics = true;
+        } else {
+            // The C printf()s a "different game version" warning to stdout,
+            // which the harness nulls; the port prints nothing and carries on.
+        }
+
+        let skill = next(&mut p) as i32;
+        let episode = next(&mut p) as i32;
+        let map = next(&mut p) as i32;
+        self.deathmatch = next(&mut p) as i32;
+        self.respawnparm = next(&mut p) != 0;
+        self.fastparm = next(&mut p) != 0;
+        self.nomonsters = next(&mut p) != 0;
+        self.consoleplayer = next(&mut p) as i32;
+        for i in 0..MAXPLAYERS {
+            self.playeringame[i] = next(&mut p) != 0;
+        }
+        self.demo_p = p;
+
+        if self.playeringame[1]
+            || self.m_check_parm("-solo-net") > 0
+            || self.m_check_parm("-netdemo") > 0
+        {
+            self.netgame = true;
+            self.netdemo = true;
+        }
+
+        // don't spend a lot of time in loadlevel
+        self.precache = false;
+        self.g_init_new(skill, episode, map);
+        self.precache = true;
+        // starttime = I_GetTime (); only read by a -timedemo run (timingdemo),
+        // which the attract loop never sets; the port leaves it 0.
+        self.usergame = false;
+        self.demoplayback = true;
+    }
+
+    /// `G_InitNew` (g_game.c:1727): set up a new game / demo at the given
+    /// skill, episode and map, then `G_DoLoadLevel`.
+    pub fn g_init_new(&mut self, skill_in: i32, episode_in: i32, map_in: i32) {
+        let mut skill = skill_in;
+        let mut episode = episode_in;
+        let mut map = map_in;
+
+        if self.paused {
+            self.paused = false;
+            self.s_resume_sound();
+        }
+
+        if skill > 4 {
+            skill = 4; // sk_nightmare
+        }
+
+        if self.gameversion >= crate::stubs::EXE_ULTIMATE {
+            if episode == 0 {
+                episode = 4;
+            }
+        } else if episode < 1 {
+            episode = 1;
+        }
+        if !(self.gameversion >= crate::stubs::EXE_ULTIMATE) && episode > 3 {
+            episode = 3;
+        }
+        if episode > 1 && self.gamemode == crate::stubs::MODE_SHAREWARE {
+            episode = 1;
+        }
+        if map < 1 {
+            map = 1;
+        }
+        if map > 9 && self.gamemode != crate::stubs::MODE_COMMERCIAL {
+            map = 9;
+        }
+
+        self.random.clear(); // M_ClearRandom
+
+        if skill == 4 || self.respawnparm {
+            self.respawnmonsters = true; // sk_nightmare
+        } else {
+            self.respawnmonsters = false;
+        }
+
+        // The fast / nightmare state-tic adjustment mutates the shared
+        // `states[]` tics and `mobjinfo[]` speeds. The port keeps those as
+        // const tables; the attract-loop demos are not recorded on nightmare
+        // and the build is not -fast, so neither branch fires here. Building
+        // the mutable tables is deferred until a case needs it (NOTES).
+        if self.fastparm || (skill == 4 && self.gameskill != 4) {
+            // halve S_SARG_RUN1..S_SARG_PAIN2 tics; skull speeds 20*FRACUNIT
+        } else if skill != 4 && self.gameskill == 4 {
+            // double those tics; skull speeds 15/10/10*FRACUNIT
+        }
+
+        // force players to be initialized upon first level load
+        for i in 0..MAXPLAYERS {
+            self.players[i].playerstate = crate::game::PST_REBORN;
+        }
+
+        self.usergame = true; // will be set false if a demo
+        self.paused = false;
+        self.demoplayback = false;
+        self.automapactive = false;
+        self.viewactive = true;
+        self.gameepisode = episode;
+        self.gamemap = map;
+        self.gameskill = skill;
+        self.viewactive = true;
+
+        // Set the sky to use (the vanilla "sky never changes" behaviour).
+        let skytexturename: &[u8] = if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            if map < 12 {
+                b"SKY1"
+            } else if map < 21 {
+                b"SKY2"
+            } else {
+                b"SKY3"
+            }
+        } else {
+            match episode {
+                2 => b"SKY2",
+                3 => b"SKY3",
+                4 => b"SKY4",
+                _ => b"SKY1",
+            }
+        };
+        // R_TextureNumForName: the rendering index is unobservable until the
+        // renderer lands (state mode ignores V lines); resolve the lump so a
+        // missing sky cannot I_Error, defaulting to 0.
+        self.skytexture = self.wads.check_num_for_name(skytexturename).max(0) as i32;
+
+        self.g_do_load_level();
+    }
+
+    /// `G_DoLoadLevel` (g_game.c:603): install the level, enter `GS_LEVEL`
+    /// and clear the per-level input state.
+    pub fn g_do_load_level(&mut self) {
+        // skyflatnum = R_FlatNumForName (SKYFLATNAME): F_SKY1 is the first
+        // flat (index 0); the renderer is not wired yet, so the value is
+        // recorded but unread (state mode ignores V lines).
+        self.skyflatnum = crate::p_map::SKYFLATNUM as i32;
+
+        // The "Sky never changes in Doom II" fix only applies to the Final
+        // Doom / Chex executables; Freedoom is neither.
+        if self.gamemode == crate::stubs::MODE_COMMERCIAL
+            && (self.gameversion == crate::stubs::EXE_FINAL2
+                || self.gameversion == crate::stubs::EXE_CHEX)
+        {
+            // re-pick skytexture from gamemap; rendering-unobservable for now
+        }
+
+        self.levelstarttic = self.gametic; // for time calculation
+
+        if self.wipegamestate == GS_LEVEL {
+            self.wipegamestate = -1; // force a wipe
+        }
+
+        self.gamestate = GS_LEVEL;
+
+        for i in 0..MAXPLAYERS {
+            self.turbodetected[i] = false;
+            if self.playeringame[i] && self.players[i].playerstate == crate::game::PST_DEAD {
+                self.players[i].playerstate = crate::game::PST_REBORN;
+            }
+            self.players[i].frags = [0; MAXPLAYERS];
+        }
+
+        // P_SetupLevel (gameepisode, gamemap, 0, gameskill): load the geometry
+        // and spawn every map thing (players included).
+        self.load_level(
+            self.gameepisode,
+            self.gamemap,
+            self.gamemode == crate::stubs::MODE_COMMERCIAL,
+        );
+        if std::env::var("DOOM1771_DEBUG").is_ok() {
+            if let Some(l) = self.level.as_ref() {
+                eprintln!(
+                    "DBG load_level ep={} map={} lump={} nodes={} subsectors={} segs={} lines={} sectors={} things={}",
+                    self.gameepisode,
+                    self.gamemap,
+                    l.lumpname,
+                    l.nodes.len(),
+                    l.subsectors.len(),
+                    l.segs.len(),
+                    l.lines.len(),
+                    l.sectors.len(),
+                    l.things.len()
+                );
+            }
+        }
+
+        self.displayplayer = self.consoleplayer; // view the guy you are playing
+        self.gameaction = GA_NOTHING;
+
+        // clear cmd building stuff
+        for k in self.gamekeydown.iter_mut() {
+            *k = false;
+        }
+        self.joyxmove = 0;
+        self.joyymove = 0;
+        self.joystrafemove = 0;
+        self.mousex = 0;
+        self.mousey = 0;
+        self.sendpause = false;
+        self.sendsave = false;
+        self.paused = false;
+        // testcontrols is false in the harness cases; no message is set.
+    }
+
+    /// `G_PlayerReborn` (g_game.c:1072): arm a player with the starting
+    /// loadout. `P_SpawnPlayer` calls it when `playerstate == PST_REBORN`
+    /// (forced by `G_InitNew`), i.e. on the first level load. The C's
+    /// `memset(p, 0, sizeof(*p))` is mirrored by `Player::default()`; the
+    /// score fields survive the reset, then fist / pistol / 50 bullets /
+    /// maxammo are set.
+    pub fn g_player_reborn(&mut self, playernum: i32) {
+        let p = &mut self.players[playernum as usize];
+        let frags = p.frags;
+        let killcount = p.killcount;
+        let itemcount = p.itemcount;
+        let secretcount = p.secretcount;
+        *p = crate::game::Player::default();
+        p.frags = frags;
+        p.killcount = killcount;
+        p.itemcount = itemcount;
+        p.secretcount = secretcount;
+        // C: p->usedown = p->attackdown = true; usedown is not state-hashed.
+        p.attackdown = true;
+        p.playerstate = crate::game::PST_LIVE;
+        p.health = 100; // deh_initial_health
+        p.readyweapon = crate::info::WP_PISTOL;
+        p.pendingweapon = crate::info::WP_PISTOL;
+        p.weaponowned[crate::info::WP_FIST as usize] = 1;
+        p.weaponowned[crate::info::WP_PISTOL as usize] = 1;
+        p.ammo[crate::info::AM_CLIP as usize] = 50; // deh_initial_bullets
+        for i in 0..NUMAMMO {
+            p.maxammo[i] = crate::info::MAXAMMO[i];
+        }
+    }
+
+    /// `G_DoReborn` (g_game.c): respawn a dead player. Single-player (the
+    /// attract demos are never netgame) reloads the level from scratch.
+    pub fn g_do_reborn(&mut self, _playernum: i32) {
+        if !self.netgame {
+            // reload the level from scratch
+            self.gameaction = GA_LOADLEVEL;
+        } else {
+            // deathmatch / netgame respawn: not reachable from a single-player
+            // attract demo.
+            self.i_error("G_DoReborn: netgame respawn unimplemented");
+        }
+    }
+
+    /// `G_ReadDemoTiccmd` (g_game.c:1899): pull the next tic's commands from
+    /// the demo buffer. At the `DEMOMARKER` (0x80) the demo is over and
+    /// `G_CheckDemoStatus` runs instead.
+    pub fn g_read_demo_ticcmd(&mut self, cmd: &mut TicCmd) {
+        let at_end = self.demo_p >= self.demobuffer.len()
+            || self.demobuffer[self.demo_p] == 0x80;
+        if at_end {
+            // end of demo data stream
+            self.g_check_demo_status();
+            return;
+        }
+        cmd.forwardmove = self.demobuffer[self.demo_p] as i8;
+        self.demo_p += 1;
+        cmd.sidemove = self.demobuffer[self.demo_p] as i8;
+        self.demo_p += 1;
+
+        if self.longtics {
+            // read back in higher resolution
+            let lo = self.demobuffer[self.demo_p] as i32;
+            self.demo_p += 1;
+            let hi = self.demobuffer[self.demo_p] as i32;
+            self.demo_p += 1;
+            cmd.angleturn = ((lo | (hi << 8)) as u16) as i16;
+        } else {
+            let b = self.demobuffer[self.demo_p] as i32;
+            self.demo_p += 1;
+            cmd.angleturn = ((b << 8) as u16) as i16;
+        }
+
+        cmd.buttons = self.demobuffer[self.demo_p];
+        self.demo_p += 1;
+    }
+
+    /// `G_CheckDemoStatus` (g_game.c:2243): called after a death or level
+    /// completion, or at the end of the demo stream. Returns the engine to
+    /// the attract loop (`D_AdvanceDemo`) when a demo was playing.
+    pub fn g_check_demo_status(&mut self) {
+        if self.timingdemo {
+            // A -timedemo run: the C computes the fps and I_Error()s. The
+            // attract loop never sets timingdemo.
+            self.i_error("G_CheckDemoStatus: timed demo");
+        }
+
+        if self.demoplayback {
+            // W_ReleaseLumpName (defdemoname): the port has no zone eviction,
+            // so retagging the cached block is a no-op.
+            self.demoplayback = false;
+            self.netdemo = false;
+            self.netgame = false;
+            self.deathmatch = 0;
+            self.playeringame[1] = false;
+            self.playeringame[2] = false;
+            self.playeringame[3] = false;
+            self.respawnparm = false;
+            self.fastparm = false;
+            self.nomonsters = false;
+            self.consoleplayer = 0;
+
+            if self.singledemo {
+                // I_Quit (): a single -playdemo run exits cleanly.
+                self.i_error("G_CheckDemoStatus: singledemo quit");
+            } else {
+                self.d_advance_demo(); // D_AdvanceDemo
+            }
+            return;
+        }
+
+        if self.demorecording {
+            // Recording: append the end marker and write the demo file. The
+            // harness cases never record; marked rather than guessed.
+            self.i_error("G_CheckDemoStatus: demo recording unimplemented");
         }
     }
 }

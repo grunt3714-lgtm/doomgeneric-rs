@@ -170,13 +170,17 @@ impl Engine {
         }
 
         if self.new_sync {
-            // Don't build more than one tic ahead of the game.
-            if self.maketic - gameticdiv >= 1 {
+            // If playing single player, do not allow tics to buffer up
+            // very far (d_loop.c BuildNewTic).
+            if !self.net_client_connected && self.maketic - gameticdiv > 2 {
+                return false;
+            }
+            // Never go more than ~200ms ahead.
+            if self.maketic - gameticdiv > 8 {
                 return false;
             }
         } else {
-            // Don't fall more than half a buffer behind.
-            if self.maketic - gameticdiv >= BACKUPTICS as i32 / 2 {
+            if self.maketic - gameticdiv >= 5 {
                 return false;
             }
         }

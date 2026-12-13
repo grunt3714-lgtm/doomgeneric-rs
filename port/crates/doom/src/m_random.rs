@@ -26,6 +26,31 @@ const RNDTABLE: [u8; 256] = [
 pub struct Random {
     pub rndindex: usize,
     pub prndindex: usize,
+    /// task 1771 debug: non-wrapping P_Random call count (diagnostics only).
+    pub total: i64,
+    /// task 1771 debug: P_SpawnMobj lastlook call count.
+    pub lastlook: i64,
+    /// task 1771 debug: P_SpawnMapThing tics-randomization call count.
+    pub ticsr: i64,
+    /// task 1771 debug: leveltime mirror for the PRND trace (set at the top
+    /// of p_ticker; stale outside tics, which is fine for the window gate).
+    pub lt: i32,
+}
+
+/// `DOOM1771_PRNDLT=<lo>-<hi>` — the leveltime window for the per-call PRND
+/// trace, mirroring the C harness's `CRTICFP_TRACE` + `CRTICFP_LT` pair.
+fn prnd_trace_window() -> Option<(i32, i32)> {
+    use std::sync::OnceLock;
+    static W: OnceLock<Option<(i32, i32)>> = OnceLock::new();
+    W.get_or_init(|| {
+        let w = std::env::var("DOOM1771_PRNDLT").ok()?;
+        let mut it = w.split('-');
+        let lo: i32 = it.next()?.parse().ok()?;
+        let hi: i32 = it.next()?.parse().ok()?;
+        Some((lo, hi))
+    })
+    .as_ref()
+    .copied()
 }
 
 impl Random {
@@ -35,7 +60,13 @@ impl Random {
 
     /// `P_Random`: the playsim's generator.
     pub fn p_random(&mut self) -> i32 {
+        if let Some((lo, hi)) = prnd_trace_window() {
+            if self.lt >= lo && self.lt <= hi {
+                eprintln!("PRND lt={} idx={}", self.lt, self.prndindex);
+            }
+        }
         self.prndindex = (self.prndindex + 1) & 0xff;
+        self.total += 1;
         RNDTABLE[self.prndindex] as i32
     }
 

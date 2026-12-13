@@ -681,6 +681,110 @@ fn state_hash(engine: &Engine) -> u64 {
     h
 }
 
+/// DEBUG-ONLY (task 1771, gated by DOOM1771_DF=<lo>-<hi>): prints every field
+/// state_hash reads, in the same order as the C harness's dump_state_fields,
+/// as one "DF <frame> v v v ..." line to stderr. Used to diff the port against
+/// an instrumented reference. Never affects the trace.
+fn dump_state_fields(engine: &Engine, frame: i64) {
+    let range = match std::env::var("DOOM1771_DF") {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let (lo, hi) = match range.split_once('-') {
+        Some((a, b)) => (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(0)),
+        None => {
+            let v = range.parse::<i64>().unwrap_or(0);
+            (v, v)
+        }
+    };
+    if frame < lo || frame > hi {
+        return;
+    }
+    let mut out = String::new();
+    let mut emit = |v: i32| {
+        use std::fmt::Write;
+        let _ = write!(out, " {v}");
+    };
+    emit(engine.gametic);
+    emit(engine.leveltime);
+    emit(engine.gamestate);
+    emit(engine.gameaction);
+    emit(engine.gameskill);
+    emit(engine.gameepisode);
+    emit(engine.gamemap);
+    emit(engine.paused as i32);
+    emit(engine.menuactive as i32);
+    emit(engine.automapactive as i32);
+    emit(engine.random.prndindex as i32);
+    emit(engine.random.rndindex as i32);
+    let p = &engine.players[engine.consoleplayer as usize];
+    emit(p.playerstate);
+    emit(p.viewz);
+    emit(p.viewheight);
+    emit(p.deltaviewheight);
+    emit(p.bob);
+    emit(p.health);
+    emit(p.armorpoints);
+    emit(p.armortype);
+    for &v in p.powers.iter() {
+        emit(v);
+    }
+    for &v in p.cards.iter() {
+        emit(v);
+    }
+    emit(p.backpack);
+    emit(p.readyweapon);
+    emit(p.pendingweapon);
+    for &v in p.weaponowned.iter() {
+        emit(v);
+    }
+    for i in 0..NUMAMMO {
+        emit(p.ammo[i]);
+        emit(p.maxammo[i]);
+    }
+    emit(p.cheats);
+    emit(p.refire);
+    emit(p.killcount);
+    emit(p.itemcount);
+    emit(p.secretcount);
+    emit(p.damagecount);
+    emit(p.bonuscount);
+    emit(p.extralight);
+    emit(p.fixedcolormap);
+    for t in engine.thinkers.iter() {
+        if !t.is_mobj {
+            continue;
+        }
+        emit(t.type_);
+        emit(t.x);
+        emit(t.y);
+        emit(t.z);
+        emit(t.angle);
+        emit(t.momx);
+        emit(t.momy);
+        emit(t.momz);
+        emit(t.health);
+        emit(t.tics);
+        emit(t.state);
+        emit(t.flags);
+        emit(t.movedir);
+        emit(t.movecount);
+        emit(t.reactiontime);
+        emit(t.threshold);
+    }
+    for s in engine.sectors.iter().take(engine.numsectors as usize) {
+        emit(s.floorheight);
+        emit(s.ceilingheight);
+        emit(s.lightlevel);
+        emit(s.special);
+        emit(s.floorpic);
+        emit(s.ceilingpic);
+    }
+    eprintln!("DF {frame}{out}");
+    let nm = engine.thinkers.iter().filter(|t| t.is_mobj).count();
+    eprintln!("DFMETA {frame} mobjs={nm} sectors={}", engine.numsectors);
+}
+
 /// `finish` (harness.c): the E line, then the workdir's files as G lines
 /// (recursive, names sorted by strcmp within each directory), then close.
 fn finish(plat: &mut TracePlatform, workdir: &str) {
@@ -779,6 +883,52 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
         engine.doomgeneric_tick();
         let h = state_hash(&engine);
         plat.borrow_mut().line(format!("S {frame} {h:016x}\n"));
+        dump_state_fields(&engine, frame);
+        if std::env::var_os("DOOM1771_TICFP").is_some() {
+            // C sums numsectors sectors; before the level is loaded that is
+            // 0, so mirror that instead of unwrapping (demo cases start at
+            // the title screen and the level loads some frames later).
+            let sec: i64 = match &engine.level {
+                Some(level) => level
+                    .sectors
+                    .iter()
+                    .map(|s| {
+                        s.floorheight as i64
+                            + 3 * s.ceilingheight as i64
+                            + 7 * s.lightlevel as i64
+                    })
+                    .sum(),
+                None => 0,
+            };
+            eprintln!(
+                "TICFP lt={} prnd={} rnd={} hp={} sec={}",
+                engine.leveltime,
+                engine.random.prndindex,
+                engine.random.rndindex,
+                engine.players[engine.consoleplayer as usize].health,
+                sec
+            );
+        }
+        if std::env::var("DOOM1771_DEBUG").is_ok() {
+            if let Ok(range) = std::env::var("DOOM1771_RANGE") {
+                let (a, b) = range.split_once('-').unwrap_or(("0", "0"));
+                let (a, b) = (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(0));
+                if frame >= a && frame <= b {
+                    let p = &engine.players[engine.consoleplayer as usize];
+                    eprintln!(
+                        "DBG f={frame} gs={} ga={} lt={} gt={} mk={} ltm={} sk={} ep={} map={} prnd={} rnd={} pst={} hp={} mobj={} nsec={} net={} netdemo={} longtics={} tot={} ll={} tr={}",
+                        engine.gamestate, engine.gameaction, engine.leveltime, engine.gametic,
+                        engine.maketic, engine.lasttime,
+                        engine.gameskill, engine.gameepisode, engine.gamemap,
+                        engine.random.prndindex, engine.random.rndindex,
+                        p.playerstate, p.health,
+                        engine.thinkers.iter().filter(|t| t.is_mobj).count(),
+                        engine.numsectors, engine.netgame, engine.netdemo, engine.longtics,
+                        engine.random.total, engine.random.lastlook, engine.random.ticsr
+                    );
+                }
+            }
+        }
     }
 
     finish(&mut plat.borrow_mut(), ".");

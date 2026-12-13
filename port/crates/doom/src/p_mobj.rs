@@ -101,6 +101,11 @@ impl Engine {
             // gameskill != sk_nightmare
             t.reactiontime = info.reactiontime;
         }
+        // C P_SpawnMobj (p_mobj.c:532): seed the player-scan cursor from
+        // P_Random. lastlook is not state-hashed, but the call keeps
+        // prndindex in lockstep with the reference for every spawned mobj.
+        self.random.lastlook += 1;
+        t.lastlook = self.random.p_random() % (MAXPLAYERS as i32);
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
         t.tics = st.tics;
@@ -150,6 +155,22 @@ impl Engine {
     /// `P_MobjThinker` (p_mobj.c): the per-tic thing update.
     pub fn p_mobj_thinker(&mut self, mobj: u32) {
         let i = mobj as usize;
+        if std::env::var_os("DOOM1771_ZMT").is_some() {
+            if let Some(_p) = self.thinkers[i].player {
+                eprintln!(
+                    "ZMT lt={} x={} y={} z={} floorz={} momz={} momx={} momy={} sub={:?}",
+                    self.leveltime,
+                    self.thinkers[i].x,
+                    self.thinkers[i].y,
+                    self.thinkers[i].z,
+                    self.thinkers[i].floorz,
+                    self.thinkers[i].momz,
+                    self.thinkers[i].momx,
+                    self.thinkers[i].momy,
+                    self.thinkers[i].subsector
+                );
+            }
+        }
         if self.thinkers[i].momx != 0
             || self.thinkers[i].momy != 0
             || self.thinkers[i].flags & MF_SKULLFLY != 0
@@ -229,8 +250,8 @@ impl Engine {
             if xmove > MAXMOVE / 2 || ymove > MAXMOVE / 2 {
                 ptryx = self.thinkers[i].x.wrapping_add(xmove / 2);
                 ptryy = self.thinkers[i].y.wrapping_add(ymove / 2);
-                xmove /= 2;
-                ymove /= 2;
+                xmove >>= 1;
+                ymove >>= 1;
             } else {
                 ptryx = self.thinkers[i].x.wrapping_add(xmove);
                 ptryy = self.thinkers[i].y.wrapping_add(ymove);
@@ -330,6 +351,22 @@ impl Engine {
     /// `P_ZMovement` (p_mobj.c).
     pub fn p_z_movement(&mut self, mobj: u32) {
         let i = mobj as usize;
+        if std::env::var_os("DOOM1771_ZM").is_some() {
+            if let Some(p) = self.thinkers[i].player {
+                let pi = p as usize;
+                eprintln!(
+                    "ZM lt={} x={} y={} z={} floorz={} momz={} vh={} dvh={}",
+                    self.leveltime,
+                    self.thinkers[i].x,
+                    self.thinkers[i].y,
+                    self.thinkers[i].z,
+                    self.thinkers[i].floorz,
+                    self.thinkers[i].momz,
+                    self.players[pi].viewheight,
+                    self.players[pi].deltaviewheight
+                );
+            }
+        }
         if let Some(p) = self.thinkers[i].player {
             let pi = p as usize;
             if self.thinkers[i].z < self.thinkers[i].floorz {
@@ -494,9 +531,16 @@ impl Engine {
             self.thinkers[dest as usize].x.wrapping_sub(self.thinkers[si].x),
             self.thinkers[dest as usize].y.wrapping_sub(self.thinkers[si].y),
         );
+        // root cause #6: C divides the approximate distance by the missile
+        // speed BEFORE the <1 clamp -- without it, momz = dz/raw_aprox and
+        // every monster missile flies with the wrong vertical momentum.
+        let dist = dist / info.speed;
         let dist = if dist < 1 { 1 } else { dist };
+        // C: th->momz = (dest->z - source->z) / dist; -- PLAIN integer
+        // division, not fixed-point (root cause #6b: fixed_div saturated to
+        // i32::MIN at dist=1 and the missile exploded at spawn).
         self.thinkers[th as usize].momz =
-            fixed_div(self.thinkers[dest as usize].z.wrapping_sub(self.thinkers[si].z), dist);
+            self.thinkers[dest as usize].z.wrapping_sub(self.thinkers[si].z) / dist;
         self.p_check_missile_spawn(th);
         th
     }
@@ -650,8 +694,12 @@ impl Engine {
         self.thinkers[mobj as usize].spawnpoint =
             [mt.x as i32, mt.y as i32, mt.angle as i32, mt.type_ as i32, mt.options as i32];
         if self.thinkers[mobj as usize].tics > 0 {
+            self.random.ticsr += 1;
             self.thinkers[mobj as usize].tics =
                 1 + self.random.p_random() % self.thinkers[mobj as usize].tics;
+        }
+        if std::env::var("DOOM1771_TH2").is_ok() {
+            eprintln!("THSPAWN2 i={} tics={}", i, self.thinkers[mobj as usize].tics);
         }
         if MOBJINFO[i as usize].flags & MF_COUNTKILL != 0 {
             self.totalkills += 1;
@@ -660,7 +708,10 @@ impl Engine {
             self.totalitems += 1;
         }
         self.thinkers[mobj as usize].angle = (ANG45 as i32).wrapping_mul(mt.angle as i32 / 45);
-        if mt.options & 1 != 0 {
+        // C P_SpawnMapThing (p_mobj.c:834): MTF_AMBUSH is bit 3 (doomdef.h:82),
+        // not bit 0 (MTF_EASY, a skill bit). Checking the wrong bit set
+        // MF_AMBUSH on easy-skill things and missed real ambush things.
+        if mt.options & 8 != 0 {
             self.thinkers[mobj as usize].flags |= MF_AMBUSH;
         }
         Some(mobj)
@@ -675,12 +726,23 @@ impl Engine {
         if pidx >= MAXPLAYERS || !self.playeringame[pidx] {
             return None;
         }
+        // C P_SpawnPlayer (p_mobj.c:690): on the first level load the player
+        // is PST_REBORN (forced by G_InitNew), so arm the starting loadout
+        // (pistol / fist / 50 bullets / maxammo) before spawning the mobj.
+        if self.players[pidx].playerstate == crate::game::PST_REBORN {
+            self.g_player_reborn(pidx as i32);
+        }
         let x = (mt.x as i32) << 16;
         let y = (mt.y as i32) << 16;
         let mobj = self.p_spawn_mobj(x, y, ONFLOORZ, info::MT_PLAYER);
         if mt.type_ > 1 {
             self.thinkers[mobj as usize].flags |= ((mt.type_ - 1) as i32) << MF_TRANSSHIFT;
         }
+        // C P_SpawnPlayer (p_mobj.c:698): the player mobj faces the start
+        // thing's angle. (Was missing -> player angle stayed 0 instead of
+        // ANG45*(angle/45); the mobj[344].angle frame-342 divergence.)
+        self.thinkers[mobj as usize].angle =
+            (ANG45 as i32).wrapping_mul(mt.angle as i32 / 45);
         self.thinkers[mobj as usize].player = Some(pidx as u32);
         self.players[pidx].health = self.thinkers[mobj as usize].health;
         self.thinkers[mobj as usize].health = self.players[pidx].health;
@@ -694,6 +756,13 @@ impl Engine {
         self.players[pidx].fixedcolormap = 0;
         self.players[pidx].viewheight = VIEWHEIGHT;
         self.p_setup_psprites(pidx as u32);
+        // P_SpawnPlayer (p_mobj.c:727): wake up the status bar and the
+        // heads-up text for the console player. ST_Start is rendering-only
+        // (the port's status bar is a later task and emits no state), so only
+        // HU_Start is wired here; HU_Drawer needs the widget tree it builds.
+        if pidx as i32 == self.consoleplayer {
+            self.hu_start();
+        }
         Some(mobj)
     }
 
@@ -709,28 +778,59 @@ impl Engine {
         self.player_class & 1 != 0 || self.gameskill == 1
     }
 
-    /// `P_Ticker` (g_game.c): advance `leveltime`, respawn dropped items,
-    /// think each player, then each mobj thinker.
+    /// `P_Ticker` (p_tick.c:123): think each player, then every thinker
+    /// (mobj and specials alike), respawn dropped items, and finally advance
+    /// `leveltime`.
     ///
-    /// The C walks the `thinking` linked list (newest-first); the port's
-    /// `thinkers` Vec is in insertion order, so the per-tic order differs from
-    /// the C's. This is a documented deviation (the state hash iterates the
-    /// Vec); it does not affect a single mobj's stepping, only the relative
-    /// order of independent thinkers within one tic.
+    /// The C walks the `thinkercap` list from `thinkercap.next` -- the head,
+    /// which is the oldest thinker since `P_AddThinker` appends at the tail
+    /// (`thinkercap.prev`) -- i.e. insertion order, the same order as the
+    /// port's `thinkers` Vec. Dead thinkers (`function == -1`) are unlinked
+    /// on their turn in the C; the port marks them dead by clearing
+    /// `is_mobj`/`spec` and skips them, which preserves the relative order
+    /// of the live thinkers.
     pub fn p_ticker(&mut self) {
-        self.leveltime += 1;
-        self.p_respawn_specials();
+        if std::env::var("DOOM1771_PRND").is_ok() {
+            eprintln!("PRTTICK total={} leveltime={}", self.random.total, self.leveltime);
+        }
+        // PRND trace window gate (m_random.rs): the current tic's leveltime.
+        self.random.lt = self.leveltime;
+        // P_Ticker (p_tick.c:123) order: P_PlayerThink (which calls
+        // P_CalcHeight, reading `leveltime` for the bob sine), then
+        // P_RunThinkers, P_UpdateSpecials, P_RespawnSpecials, and finally
+        // `leveltime++`. The port used to increment leveltime FIRST, so
+        // P_CalcHeight's `bob = FixedMul(rawbob/2, finesine(FINEANGLES/20*
+        // leveltime))` ran one tic ahead of the reference and `viewz` (and
+        // `bob`) diverged. leveltime++ must stay last.
         for i in 0..crate::game::MAXPLAYERS {
             if self.playeringame[i] {
                 self.p_player_think(i as u32);
             }
         }
-        let order: Vec<u32> = (0..self.thinkers.len() as u32)
-            .filter(|&i| self.thinkers[i as usize].is_mobj)
-            .collect();
-        for mobj in order {
-            self.p_mobj_thinker(mobj);
+        // P_RunThinkers (p_tick.c:95) walks every thinker, mobj and
+        // specials alike; dead ones (function == -1) are freed on their
+        // turn. The port marks removal by clearing is_mobj / spec, so
+        // skipping those here matches. doomgeneric re-reads
+        // `currentthinker->next` AFTER the call, so a thinker appended
+        // mid-walk (e.g. blood from a monster's shot) IS ticked in the
+        // same tic — a live `t < len()` bound reproduces that exactly;
+        // the old snapshot (0..len) left mid-walk spawns one tic behind
+        // (task 1771: mobj #373 z/momz/tics all shifted at frame 511).
+        let mut t = 0usize;
+        while t < self.thinkers.len() {
+            let is_mobj = self.thinkers[t].is_mobj;
+            let spec = self.thinkers[t].spec;
+            if is_mobj {
+                self.p_mobj_thinker(t as u32);
+            } else if let Some(kind) = spec {
+                self.p_spec_thinker(t as u32, kind);
+            }
+            t += 1;
         }
+        // P_UpdateSpecials is not ported yet (scrolling walls / active
+        // plats / ceilings). P_RespawnSpecials then leveltime++.
+        self.p_respawn_specials();
+        self.leveltime += 1;
     }
 }
 
@@ -758,6 +858,11 @@ mod tests {
             path.to_str().unwrap().to_string(),
         ]);
         eng.wads.add_file(path.to_str().unwrap()).expect("add iwad");
+        // D_DoomMain runs HU_Init (the font load) before any level load;
+        // P_SpawnPlayer -> HU_Start (ref p_mobj.c:729) initialises the text
+        // widgets, whose SText::init reads glyph 0 for the line height. The
+        // helper must provide the fonts the real flow guarantees.
+        eng.hu_init();
         eng.playeringame[0] = true;
         eng.gameskill = 3; // sk_medium: P_SpawnMapThing's skill bit needs >=1
         eng.load_level(1, 1, false);

@@ -10,14 +10,14 @@
 
 use crate::engine::Engine;
 use crate::info::{
-    self, Action, MISSILERANGE, MOBJINFO, MT_ARACHPLAZ, MT_BABY, MT_BRUISER, MT_BRUISERSHOT,
+    self, Action, MISSILERANGE, MOBJINFO, STATES, MT_ARACHPLAZ, MT_BABY, MT_BRUISER, MT_BRUISERSHOT,
     MT_CYBORG, MT_FATSO, MT_FATSHOT, MT_FIRE, MT_HEAD, MT_HEADSHOT, MT_KNIGHT, MT_PAIN, MT_SMOKE,
     MT_SPIDER, MT_SPAWNFIRE, MT_SPAWNSHOT, MT_SKULL, MT_SERGEANT, MT_SHADOWS, MT_TROOP,
     MT_TROOPSHOT, MT_TRACER, MT_UNDEAD, MT_VILE, MT_BOSSTARGET, MF_AMBUSH, MF_CORPSE, MF_FLOAT, MF_INFLOAT,
     MF_JUSTATTACKED, MF_JUSTHIT, MF_SHADOW, MF_SHOOTABLE, MF_SKULLFLY, MF_SOLID, S_NULL,
     S_VILE_HEAL1, S_BRAINEXPLODE1,
 };
-use crate::m_fixed::{fixed_div, fixed_mul};
+use crate::m_fixed::fixed_mul;
 use crate::p_map::{ML_SOUNDBLOCK, ML_TWOSIDED};
 use crate::p_maputl::{p_aprox_distance, BlockPit};
 use crate::p_mobj::{FLOATSPEED, MELEERANGE};
@@ -78,6 +78,15 @@ impl Engine {
         if validcount == self.validcount && soundtraversed <= soundblocks + 1 {
             return;
         }
+        // Mark the sector visited BEFORE traversing its lines, mirroring ref
+        // P_RecursiveSound (p_enemy.c). Writing the mark only after the loop lets
+        // a cyclic sector graph recurse forever (the mark is never observed).
+        {
+            let lvl = self.level.as_mut().unwrap();
+            lvl.sectors[sec].validcount = self.validcount;
+            lvl.sectors[sec].soundtraversed = soundblocks + 1;
+            lvl.sectors[sec].soundtarget = self.soundtarget;
+        }
         let lines: Vec<usize> = {
             let lvl = self.level.as_ref().unwrap();
             (0..lvl.lines.len())
@@ -121,10 +130,6 @@ impl Engine {
                 self.p_recursive_sound(other, soundblocks);
             }
         }
-        let lvl = self.level.as_mut().unwrap();
-        lvl.sectors[sec].validcount = self.validcount;
-        lvl.sectors[sec].soundtraversed = soundblocks + 1;
-        lvl.sectors[sec].soundtarget = self.soundtarget;
     }
 
     /// `P_NoiseAlert` (p_enemy.c).
@@ -219,8 +224,14 @@ impl Engine {
         }
         let speed = MOBJINFO[self.thinkers[ai].type_ as usize].speed;
         let dir = self.thinkers[ai].movedir as usize;
-        let tryx = self.thinkers[ai].x.wrapping_add(fixed_mul(speed, XSPEED[dir]));
-        let tryy = self.thinkers[ai].y.wrapping_add(fixed_mul(speed, YSPEED[dir]));
+        // P_Move (p_enemy.c:278-279) uses a PLAIN multiply, `speed*xspeed`,
+        // NOT FixedMul: `speed` is a raw per-tic scalar (8 for MT_POSSESSED)
+        // and `xspeed`/`yspeed` carry the fixed-point direction, so the
+        // product is already fixed (8 * -47000 = -376000). The port used
+        // fixed_mul here, shrinking every walk step by FRACUNIT (8*-47000
+        // became -6 instead of -376000).
+        let tryx = self.thinkers[ai].x.wrapping_add(speed.wrapping_mul(XSPEED[dir]));
+        let tryy = self.thinkers[ai].y.wrapping_add(speed.wrapping_mul(YSPEED[dir]));
         if !self.p_try_move(actor, tryx, tryy) {
             if self.thinkers[ai].flags & MF_FLOAT != 0 && self.floatok {
                 if self.thinkers[ai].z < self.tmfloorz {
@@ -356,47 +367,84 @@ impl Engine {
     pub fn p_look_for_players(&mut self, actor: u32, allaround: bool) -> bool {
         let ai = actor as usize;
         let mut c = 0;
-        let stop = (self.lastlook - 1) & 3;
+        // C P_LookForPlayers (p_enemy.c:487): walks the Mobj's OWN lastlook
+        // cursor (mutated in place), body-first with the for-update running at
+        // the end of EVERY iteration (a `continue` still increments). The
+        // 180-degree band check is an UNSIGNED angle_t comparison:
+        // an in (ANG90, ANG270) is "behind". (An earlier port version used the
+        // engine-global cursor and a signed i32 band check, which treated
+        // angles >= 0x80000000 as "in front" and made monsters spot players
+        // behind them -- the mobj[8] frame-342 divergence.)
+        let stop = (self.thinkers[ai].lastlook - 1) & 3;
         loop {
-            self.lastlook = (self.lastlook + 1) & 3;
-            if !self.playeringame[self.lastlook as usize] {
-                continue;
-            }
-            c += 1;
-            if c == 3 || self.lastlook == stop {
-                return false;
-            }
-            let p = self.lastlook as usize;
-            if self.players[p].health <= 0 {
-                continue;
-            }
-            let mo = match self.players[p].mo {
-                Some(m) => m as u32,
-                None => continue,
-            };
-            if !self.p_check_sight(actor, mo) {
-                continue;
-            }
-            if !allaround {
-                let an = point_to_angle2(
-                    self.thinkers[ai].x,
-                    self.thinkers[ai].y,
-                    self.thinkers[mo as usize].x,
-                    self.thinkers[mo as usize].y,
-                ) as i32;
-                let an = an.wrapping_sub(self.thinkers[ai].angle);
-                if an > ANG90 as i32 && an < ANG270 as i32 {
-                    let dist = p_aprox_distance(
-                        self.thinkers[mo as usize].x.wrapping_sub(self.thinkers[ai].x),
-                        self.thinkers[mo as usize].y.wrapping_sub(self.thinkers[ai].y),
-                    );
-                    if dist > MELEERANGE {
-                        continue;
+            let p = self.thinkers[ai].lastlook as usize;
+            if self.playeringame[p] {
+                c += 1;
+                if c == 3 || self.thinkers[ai].lastlook == stop {
+                    return false;
+                }
+                if self.players[p].health > 0 {
+                    if let Some(m) = self.players[p].mo {
+                        let mo = m as u32;
+                        let sight = self.p_check_sight(actor, mo);
+                        if std::env::var("DOOM1771_LOOK").is_ok() {
+                            eprintln!(
+                                "LK port sight={} mlastlook={} allaround={}",
+                                sight,
+                                self.thinkers[ai].lastlook,
+                                allaround
+                            );
+                        }
+                        if sight {
+                            let mut skip = false;
+                            if !allaround {
+                                let an = point_to_angle2(
+                                    self.thinkers[ai].x,
+                                    self.thinkers[ai].y,
+                                    self.thinkers[mo as usize].x,
+                                    self.thinkers[mo as usize].y,
+                                )
+                                .wrapping_sub(self.thinkers[ai].angle as u32);
+                                if std::env::var("DOOM1771_LOOK").is_ok() {
+                                    eprintln!(
+                                        "LK port an={} actorangle={}",
+                                        an,
+                                        self.thinkers[ai].angle
+                                    );
+                                }
+                                if an > ANG90 && an < ANG270 {
+                                    let dist = p_aprox_distance(
+                                        self.thinkers[mo as usize].x
+                                            .wrapping_sub(self.thinkers[ai].x),
+                                        self.thinkers[mo as usize].y
+                                            .wrapping_sub(self.thinkers[ai].y),
+                                    );
+                                    if std::env::var("DOOM1771_LOOK").is_ok() {
+                                        eprintln!(
+                                            "LK port behind dist={} -> {}",
+                                            dist,
+                                            if dist > MELEERANGE { "skip" } else { "react" }
+                                        );
+                                    }
+                                    // if real close, react anyway
+                                    skip = dist > MELEERANGE;
+                                }
+                            }
+                            if !skip {
+                                if std::env::var("DOOM1771_LOOK").is_ok() {
+                                    eprintln!(
+                                        "LK port TARGET mlastlook={}",
+                                        self.thinkers[ai].lastlook
+                                    );
+                                }
+                                self.thinkers[ai].target = Some(mo);
+                                return true;
+                            }
+                        }
                     }
                 }
             }
-            self.thinkers[ai].target = Some(mo);
-            return true;
+            self.thinkers[ai].lastlook = (self.thinkers[ai].lastlook + 1) & 3;
         }
     }
 
@@ -812,14 +860,17 @@ impl Engine {
             self.thinkers[dest as usize].x.wrapping_sub(self.thinkers[ai].x),
             self.thinkers[dest as usize].y.wrapping_sub(self.thinkers[ai].y),
         );
-        dist = fixed_div(dist, speed);
+        // C (p_enemy.c:1065-1069): dist = dist / actor->info->speed; then
+        // slope = (dest->z+40*FRACUNIT - actor->z) / dist; -- PLAIN integer
+        // division (same mistranslation class as root cause #6).
+        dist = dist / speed;
         if dist < 1 {
             dist = 1;
         }
-        let slope = fixed_div(
-            self.thinkers[dest as usize].z.wrapping_add(40 * FRACUNIT).wrapping_sub(self.thinkers[ai].z),
-            dist,
-        );
+        let slope = self.thinkers[dest as usize].z
+            .wrapping_add(40 * FRACUNIT)
+            .wrapping_sub(self.thinkers[ai].z)
+            / dist;
         if slope < self.thinkers[ai].momz {
             self.thinkers[ai].momz -= FRACUNIT / 8;
         } else {
@@ -858,10 +909,12 @@ impl Engine {
         if self.thinkers[ai].movedir != DI_NODIR {
             let speed = MOBJINFO[self.thinkers[ai].type_ as usize].speed;
             let dir = self.thinkers[ai].movedir as usize;
+            // A_VileChase (p_enemy.c:1169-1171) also uses a PLAIN multiply
+            // (`speed*xspeed`), not FixedMul -- see P_Move for details.
             self.viletryx =
-                self.thinkers[ai].x.wrapping_add(fixed_mul(speed, XSPEED[dir]));
+                self.thinkers[ai].x.wrapping_add(speed.wrapping_mul(XSPEED[dir]));
             self.viletryy =
-                self.thinkers[ai].y.wrapping_add(fixed_mul(speed, YSPEED[dir]));
+                self.thinkers[ai].y.wrapping_add(speed.wrapping_mul(YSPEED[dir]));
             let (orgx, ory) = {
                 let bm = &self.level.as_ref().unwrap().blockmap;
                 (bm.orgx, bm.ory)
@@ -977,7 +1030,9 @@ impl Engine {
         self.s_start_sound(ai as i32, info::sfx_barexp);
         self.p_damage_mobj(target, Some(actor), Some(actor), 20);
         let mass = MOBJINFO[self.thinkers[target as usize].type_ as usize].mass;
-        self.thinkers[target as usize].momz = fixed_div(1000 * FRACUNIT, mass);
+        // C (p_enemy.c:1313): momz = 1000*FRACUNIT/mass; -- PLAIN division
+        // (fixed_div saturated to i32::MAX at this magnitude).
+        self.thinkers[target as usize].momz = 1000 * FRACUNIT / mass;
         let an = self.thinkers[ai].angle >> ANGLETOFINESHIFT;
         let fire = match self.thinkers[ai].tracer {
             Some(f) => f,
@@ -1064,16 +1119,16 @@ impl Engine {
             self.thinkers[dest as usize].x.wrapping_sub(self.thinkers[ai].x),
             self.thinkers[dest as usize].y.wrapping_sub(self.thinkers[ai].y),
         );
-        dist = fixed_div(dist, SKULLSPEED);
+        // C (p_enemy.c:1433-1439): dist = dist / SKULLSPEED; then
+        // momz = (dest->z+(dest->height>>1) - actor->z) / dist; -- PLAIN.
+        dist = dist / SKULLSPEED;
         if dist < 1 {
             dist = 1;
         }
-        self.thinkers[ai].momz = fixed_div(
-            self.thinkers[dest as usize].z
-                .wrapping_add(self.thinkers[dest as usize].height >> 1)
-                .wrapping_sub(self.thinkers[ai].z),
-            dist,
-        );
+        self.thinkers[ai].momz = self.thinkers[dest as usize].z
+            .wrapping_add(self.thinkers[dest as usize].height >> 1)
+            .wrapping_sub(self.thinkers[ai].z)
+            / dist;
     }
 
     /// `A_PainShootSkull` (p_enemy.c).
@@ -1356,13 +1411,13 @@ impl Engine {
         self.braintargeton = (self.braintargeton + 1) % self.numbraintargets;
         let newmobj = self.p_spawn_missile(mo, targ, MT_SPAWNSHOT);
         self.thinkers[newmobj as usize].target = Some(targ);
+        // C: newmobj->reactiontime = ((targ->y - mo->y)/newmobj->momy) / newmobj->state->tics;
+        // -- PLAIN divisions, the STATE's tics (not the mobj countdown), no zero guard.
         let momy = self.thinkers[newmobj as usize].momy;
-        let tics = self.thinkers[newmobj as usize].tics;
-        if momy != 0 && tics != 0 {
-            self.thinkers[newmobj as usize].reactiontime =
-                fixed_div(self.thinkers[targ as usize].y.wrapping_sub(self.thinkers[mo as usize].y), momy)
-                    / tics;
-        }
+        let state_tics = STATES[self.thinkers[newmobj as usize].state as usize].tics;
+        self.thinkers[newmobj as usize].reactiontime =
+            (self.thinkers[targ as usize].y.wrapping_sub(self.thinkers[mo as usize].y) / momy)
+                / state_tics;
         self.s_start_sound(-1, info::sfx_bospit);
     }
 

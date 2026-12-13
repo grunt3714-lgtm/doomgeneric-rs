@@ -12,7 +12,7 @@
 use crate::game::*;
 use crate::hu::Hu;
 use crate::m_random::Random;
-use crate::p_maputl::{DivLine, Intercept};
+use crate::p_maputl::{DivLine, Intercept, MAXINTERCEPTS};
 use crate::p_setup::Level;
 use crate::sound::{Channel, MusicInfo, NUMMUSIC, NUMSFX, SNDDEVICE_SB};
 use crate::stubs::*;
@@ -113,6 +113,10 @@ pub struct Engine {
     pub totalkills: i32,
     pub totalitems: i32,
     pub totalsecret: i32,
+    /// `numlinespecials` / `linespeciallist` (p_spec.c): linedefs with
+    /// special 48 (firstcol scroll+), collected by `P_SpawnSpecials`.
+    pub numlinespecials: i32,
+    pub linespeciallist: Vec<usize>,
     pub demoname: String,
     pub demorecording: bool,
     pub longtics: bool,
@@ -120,6 +124,24 @@ pub struct Engine {
     pub demoplayback: bool,
     pub netdemo: bool,
     pub singledemo: bool,
+    /// `defdemoname` (g_game.c): the demo queued by `G_DeferedPlayDemo`.
+    pub defdemoname: String,
+    /// `demobuffer` / `demo_p` / `demoend` (g_game.c): the cached demo lump
+    /// and the read cursor. `demobuffer` is empty when no demo is loaded.
+    pub demobuffer: Vec<u8>,
+    pub demo_p: usize,
+    pub demoend: usize,
+    /// `vanilla_demo_limit` (g_game.c, init false here): the 128-tic demo cap.
+    pub vanilla_demo_limit: bool,
+    /// `respawnparm` / `nomonsters` (g_game.c): set from the demo header.
+    pub respawnparm: bool,
+    pub nomonsters: bool,
+    /// `skyflatnum` / `skytexture` (r_main.c): set by `G_DoLoadLevel` /
+    /// `G_InitNew`.
+    pub skyflatnum: i32,
+    pub skytexture: i32,
+    /// `starttime` (g_game.c): `I_GetTime()` when a timing demo began.
+    pub starttime: i32,
     pub precache: bool,
     pub testcontrols: bool,
     pub testcontrols_mousespeed: i32,
@@ -307,6 +329,9 @@ pub struct Engine {
     // ---- level state (empty at the title screen; the state hash reads it) ----
     /// The thinker list (thinkercap in the C). Empty: P_Init spawns none.
     pub thinkers: Vec<Thinker>,
+    /// `activeplats[]` (p_local.h): thinker indices of the live plats, C's
+    /// `MAXPLATS` slots (task 1771). `None` = free slot.
+    pub activeplats: Vec<Option<u32>>,
     /// The sector list. Empty: no level is ever loaded.
     pub sectors: Vec<Sector>,
     /// `numsectors` (0).
@@ -492,6 +517,8 @@ impl Engine {
             totalkills: 0,
             totalitems: 0,
             totalsecret: 0,
+            numlinespecials: 0,
+            linespeciallist: Vec::new(),
             demoname: String::new(),
             demorecording: false,
             longtics: false,
@@ -499,6 +526,16 @@ impl Engine {
             demoplayback: false,
             netdemo: false,
             singledemo: false,
+            defdemoname: String::new(),
+            demobuffer: Vec::new(),
+            demo_p: 0,
+            demoend: 0,
+            vanilla_demo_limit: false,
+            respawnparm: false,
+            nomonsters: false,
+            skyflatnum: 0,
+            skytexture: 0,
+            starttime: 0,
             precache: false,
             testcontrols: false,
             testcontrols_mousespeed: 0,
@@ -609,6 +646,7 @@ impl Engine {
             viewheight: 0,
             show_messages: true, // m_menu.c: showMessages = 1
             thinkers: Vec::new(),
+            activeplats: vec![None; crate::p_plats::MAXPLATS],
             sectors: Vec::new(),
             numsectors: 0,
             leveltime: 0,
@@ -617,7 +655,10 @@ impl Engine {
             sector_thinglist: Vec::new(),
             validcount: 1,
             onground: false,
-            intercepts: Vec::new(),
+            // vanilla's static `intercept_t intercepts[MAXINTERCEPTS]` is always
+            // allocated and zero-initialised; PIT_Add*Intercepts index into it
+            // directly, so pre-fill it here rather than leaving it empty.
+            intercepts: vec![Intercept::default(); MAXINTERCEPTS],
             intercept_p: 0,
             trace: DivLine::default(),
             earlyout: false,
@@ -635,7 +676,12 @@ impl Engine {
             tmceilingz: 0,
             tmdropoffz: 0,
             ceilingline: None,
-            spechit: Vec::new(),
+            // Ref: `line_t* spechit[MAXSPECIALCROSS]` (p_map.c:85, size 20).
+            // Was `Vec::new()` (len 0), so pit_check_line's
+            // `numspechit < spechit.len()` guard never stored anything while
+            // numspechit still incremented; p_move/p_try_move then indexed an
+            // empty vec and panicked. Size it to MAXSPECIALCROSS like the ref.
+            spechit: vec![0; crate::p_map::MAXSPECIALCROSS],
             numspechit: 0,
             leadx: 0,
             leady: 0,
@@ -727,9 +773,46 @@ impl Engine {
         // Spawn everything. p_spawn_map_thing derives the level from
         // self.level, so keep it installed and iterate over a copy.
         let things = self.level.as_ref().unwrap().things.clone();
+        if std::env::var("DOOM1771_TH").is_ok() {
+            eprintln!(
+                "THLOAD ep={} map={} commercial={} gamemode={} things={}",
+                episode, map, commercial, self.gamemode, things.len()
+            );
+            if let Some((idx, t)) = things.iter().enumerate().find(|(_, mt)| {
+                !commercial && matches!(mt.type_, 64 | 65 | 66 | 67 | 68 | 69 | 71 | 84 | 88 | 89)
+            }) {
+                eprintln!("THLOAD first-cool idx={} type={}", idx, t.type_);
+            }
+        }
         for mt in &things {
+            // P_LoadThings (p_setup.c:349): in a non-commercial game the
+            // doom-II-era monsters are not present in the map, and doomgeneric
+            // stops the ENTIRE thing loop at the first such thing (a `break`,
+            // not a `continue`), so nothing after it ever spawns. Mirror that
+            // exactly; `commercial` here is (gamemode == MODE_COMMERCIAL), so
+            // `!commercial` is the C's `gamemode != commercial`.
+            if !commercial
+                && matches!(mt.type_, 64 | 65 | 66 | 67 | 68 | 69 | 71 | 84 | 88 | 89)
+            {
+                break;
+            }
             self.p_spawn_map_thing(mt);
         }
+        if std::env::var("DOOM1771_PRND").is_ok() {
+            eprintln!(
+                "PRTLOAD map={} things={} prnd_total={} lastlook={} ticsr={}",
+                map,
+                things.len(),
+                self.random.total,
+                self.random.lastlook,
+                self.random.ticsr
+            );
+        }
+        // P_SetupLevel (p_setup.c:827-829): clear the special respawn que,
+        // then set up world state (sector/line specials).
+        self.iquehead = 0;
+        self.iquetail = 0;
+        self.p_spawn_specials();
     }
 
     /// Install the platform. Must happen before [`Engine::doom_main`];
@@ -1078,7 +1161,7 @@ impl Engine {
     }
 
     /// `D_AdvanceDemo` (d_main.c): flag the next RunTic.
-    fn d_advance_demo(&mut self) {
+    pub fn d_advance_demo(&mut self) {
         self.advancedemo = true;
     }
 
@@ -1116,6 +1199,33 @@ impl Engine {
         if self.video.screenvisible {
             self.d_display();
         }
+        self.sync_sector_state();
+    }
+
+    /// Mirror the loaded level's sectors into the state-hash view
+    /// (`Engine::sectors` / `Engine::numsectors`), the way the C's global
+    /// `sectors`/`numsectors` **are** the live map sectors. The gameplay code
+    /// mutates `Level::sectors`; the state hash reads these Engine fields, so
+    /// refresh them once per frame after the tics run. `numsectors` is 0 at the
+    /// title screen (no level loaded), matching the C.
+    fn sync_sector_state(&mut self) {
+        let view: Vec<Sector> = match self.level.as_ref() {
+            Some(lvl) => lvl
+                .sectors
+                .iter()
+                .map(|s| Sector {
+                    floorheight: s.floorheight,
+                    ceilingheight: s.ceilingheight,
+                    lightlevel: s.lightlevel as i32,
+                    special: s.special as i32,
+                    floorpic: s.floorpic as i32,
+                    ceilingpic: s.ceilingpic as i32,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.numsectors = view.len() as i32;
+        self.sectors = view;
     }
 
     /// `D_Display` (d_main.c:169), title path: no wipe (gamestate equals
@@ -1134,10 +1244,10 @@ impl Engine {
         // wipe ever starts and the drawer runs directly.
         let wipe = self.gamestate != self.wipegamestate;
         if wipe {
-            // WI_StartWipe + the wipe gamestate tracking: level transitions
-            // only. A wipe at the title screen would mean the engine left
-            // the title path.
-            self.i_error("D_Display: wipe unimplemented (level transitions)");
+            // WI_StartWipe + the melt: the animation is d_wipe_melt below —
+            // it burns harness clock (I_Sleep) and M_Random, both visible to
+            // the state hash. The normal finish_update gate is skipped while
+            // a wipe is pending.
         }
 
         // `HU_Erase` (d_main.c:208): the HUD is only erased during a level,
@@ -1149,7 +1259,11 @@ impl Engine {
 
         match self.gamestate {
             GS_DEMOSCREEN => self.d_page_drawer(),
-            GS_LEVEL => self.i_error("D_Display: GS_LEVEL render unimplemented (level play)"),
+            // R_RenderPlayerView (BSP walls, floors, sprites, the weapon):
+            // rendering only, no S/E/G lines and no random numbers, so the
+            // state comparison is unaffected. The 3D renderer is a later
+            // task; until it lands the level frame is not drawn.
+            GS_LEVEL => {}
             _ => {}
         }
 
@@ -1184,6 +1298,86 @@ impl Engine {
             // I_FinishUpdate: scale 2x into the framebuffer and hand it to
             // DG_DrawFrame — the V line.
             self.video.finish_update(crate::plat!(self));
+            return;
+        }
+
+        // wipe update (d_main.c:301): melt the outgoing screen out. The loop
+        // burns harness clock through I_Sleep and consumes M_Random in
+        // wipe_initMelt — both are visible to the state hash. The pixel
+        // shuffling and wipe_StartScreen/wipe_EndScreen are rendering-only.
+        self.d_wipe_melt();
+    }
+
+    /// The melt-wipe loop of `D_Display` (d_main.c) driving `f_wipe.c`.
+    ///
+    /// `wipe_initMelt` draws its column schedule from `M_Random` (320 draws
+    /// for the 320-wide screen) and the loop sleeps through `I_Sleep` until
+    /// the melt finishes, so both `rndindex` and the harness clock move here.
+    /// The pixel shuffling is skipped: the state hash only sees the column
+    /// schedule's effect on `done` (how many iterations run) plus those two
+    /// side effects.
+    fn d_wipe_melt(&mut self) {
+        const SCREENWIDTH: i32 = 320;
+        const SCREENHEIGHT: i32 = 200;
+        // y = Z_Malloc(width*sizeof(int)) in wipe_initMelt; width = SCREENWIDTH.
+        let mut y = [0i32; SCREENWIDTH as usize];
+        let mut go = false;
+        let mut wipestart = self.i_get_time() - 1;
+        loop {
+            let mut nowtime;
+            let mut tics;
+            loop {
+                nowtime = self.i_get_time();
+                tics = nowtime - wipestart;
+                self.i_sleep(1);
+                if tics > 0 {
+                    break;
+                }
+            }
+            wipestart = nowtime;
+            // wipe_ScreenWipe(wipe_Melt, 0, 0, SCREENWIDTH, SCREENHEIGHT, tics).
+            if !go {
+                go = true;
+                // wipe_initMelt: the column schedule is a M_Random walk.
+                y[0] = -(self.random.m_random() % 16);
+                for i in 1..SCREENWIDTH as usize {
+                    let r = (self.random.m_random() % 3) - 1;
+                    y[i] = y[i - 1] + r;
+                    if y[i] > 0 {
+                        y[i] = 0;
+                    } else if y[i] == -16 {
+                        y[i] = -15;
+                    }
+                }
+            }
+            // wipe_doMelt: advance the columns, report whether the melt done.
+            let mut done = true;
+            let mut ticks = tics;
+            while ticks > 0 {
+                ticks -= 1;
+                for i in 0..(SCREENWIDTH / 2) as usize {
+                    if y[i] < 0 {
+                        y[i] += 1;
+                        done = false;
+                    } else if y[i] < SCREENHEIGHT {
+                        let mut dy = if y[i] < 16 { y[i] + 1 } else { 8 };
+                        if y[i] + dy >= SCREENHEIGHT {
+                            dy = SCREENHEIGHT - y[i];
+                        }
+                        y[i] += dy;
+                        done = false;
+                    }
+                }
+            }
+            if done {
+                go = false;
+            }
+            // I_UpdateNoBlit (empty), M_Drawer, I_FinishUpdate.
+            self.m_drawer();
+            self.video.finish_update(crate::plat!(self));
+            if done {
+                break;
+            }
         }
     }
 
@@ -1271,11 +1465,12 @@ impl Engine {
         }
     }
 
-    /// `G_DeferedPlayDemo` (g_game.c): queue a demo for playback. The demo
-    /// player is the demo task's engine; reaching it from a title case would
-    /// mean the page timer expired inside the frame bound.
-    fn g_deferred_play_demo(&mut self, _demo: &str) {
-        self.i_error("G_DeferedPlayDemo unimplemented (demo task)");
+    /// `G_DeferedPlayDemo` (g_game.c:2107): queue `demo` for playback. The
+    /// next `G_Ticker` runs `G_DoPlayDemo`, which loads the lump and enters
+    /// the level (task 1771).
+    fn g_deferred_play_demo(&mut self, demo: &str) {
+        self.defdemoname = demo.to_string();
+        self.gameaction = GA_PLAYDEMO;
     }
 }
 

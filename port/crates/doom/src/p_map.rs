@@ -15,7 +15,10 @@ use crate::p_maputl::{
     p_aprox_distance, p_box_on_line_side, p_point_on_line_side, BlockPit, TravFn, PT_ADDLINES,
     PT_ADDTHINGS,
 };
-use crate::p_setup::{Level, Line, MAXRADIUS, FRACBITS, FRACUNIT, ML_BLOCKMAP};
+use crate::p_setup::{
+    Level, Line, MAXRADIUS, FRACBITS, FRACUNIT, ML_BLOCKMAP, MAPBLOCKSHIFT, BOXTOP, BOXBOTTOM,
+    BOXLEFT, BOXRIGHT,
+};
 use crate::tables_math::{
     finecosine, finesine, point_to_angle2, ANG180, ANGLETOFINESHIFT,
 };
@@ -24,8 +27,14 @@ use crate::tables_math::{
 pub const ML_BLOCKING: i16 = 1;
 pub const ML_BLOCKMONSTERS: i16 = 2;
 pub const ML_TWOSIDED: i16 = 4;
-/// `ML_SOUNDBLOCK` (doomdef.h): sound does not cross this line.
-pub const ML_SOUNDBLOCK: i16 = 8;
+/// `ML_SOUNDBLOCK` (doomdata.h): "Sound rendering: don't let sound cross two
+/// of these." Value 64 — NOT 8 (8 is ML_DONTPEGTOP). A wrong value here makes
+/// P_RecursiveSound treat unrelated lines as sound-blocking and traps the
+/// sound flood (root cause of the doom1 S 411 look->chase divergence).
+pub const ML_SOUNDBLOCK: i16 = 64;
+/// `ML_SECRET` (doomdata.h): a secret line — monsters never "use" these
+/// (`P_UseSpecialLine`'s non-player gate, p_switch.c:290).
+pub const ML_SECRET: i16 = 32;
 
 /// `USERANGE` (p_local.h).
 pub const USERANGE: i32 = 64 * FRACUNIT;
@@ -36,20 +45,79 @@ pub const MAXSPECIALCROSS_ORIGINAL: i32 = 8;
 pub const SKYFLATNUM: i16 = 0;
 
 impl Engine {
-    // ---- specials (task 1771): no-op hooks ----
-
-    /// `P_CrossSpecialLine` (p_special.c) — task 1771.
-    pub fn p_cross_special_line(&mut self, _line: usize, _side: i32, _thing: u32) {}
-
-    /// `P_UseSpecialLine` (p_special.c) — task 1771.
-    pub fn p_use_special_line(&mut self, _thing: u32, _line: usize, _side: i32) -> bool {
-        false
-    }
-
-    /// `P_ShootSpecialLine` (p_special.c) — task 1771.
-    pub fn p_shoot_special_line(&mut self, _thing: u32, _line: usize) {}
+    // Specials dispatch (P_CrossSpecialLine / P_UseSpecialLine /
+    // P_ShootSpecialLine) lives in p_spec.rs (task 1771); the plat system
+    // itself is p_plats.rs.
 
     // ---- P_CheckPosition / P_TryMove ----
+
+    /// `P_TeleportMove` (p_map.c:131): move a thing to (x,y) WITHOUT
+    /// checking lines — the base floor/ceiling comes from the subsector
+    /// containing the point — and stomp anything shootable occupying the
+    /// spot. C's `R_PointInSubsector` returns NULL only for out-of-bounds
+    /// points (a crash there); the port's node walk always lands on a
+    /// subsector, so the unwraps cannot fire on a valid map.
+    pub fn p_teleport_move(&mut self, thing: u32, x: i32, y: i32) -> bool {
+        // kill anything occupying the position
+        self.tmthing = Some(thing);
+        self.tmflags = self.thinkers[thing as usize].flags;
+        self.tmx = x;
+        self.tmy = y;
+        let radius = self.thinkers[thing as usize].radius;
+        self.tmbbox[BOXTOP] = y.wrapping_add(radius);
+        self.tmbbox[BOXBOTTOM] = y.wrapping_sub(radius);
+        self.tmbbox[BOXRIGHT] = x.wrapping_add(radius);
+        self.tmbbox[BOXLEFT] = x.wrapping_sub(radius);
+        let newsubsec = {
+            let lvl = self.level.as_ref().unwrap();
+            self.r_point_in_subsector(lvl, x, y) as usize
+        };
+        self.ceilingline = None;
+        // The base floor/ceiling is from the subsector that contains the
+        // point. Any contacted lines the step closer together will adjust
+        // them.
+        let (fh, chh) = {
+            let lvl = self.level.as_ref().unwrap();
+            let sec = lvl.subsectors[newsubsec].sector.unwrap();
+            (
+                lvl.sectors[sec].floorheight,
+                lvl.sectors[sec].ceilingheight,
+            )
+        };
+        self.tmfloorz = fh;
+        self.tmdropoffz = fh;
+        self.tmceilingz = chh;
+        self.validcount += 1;
+        self.numspechit = 0;
+        // stomp on any things contacted
+        let (orgx, ory) = {
+            let bm = &self.level.as_ref().unwrap().blockmap;
+            (bm.orgx, bm.ory)
+        };
+        let xl =
+            (self.tmbbox[BOXLEFT].wrapping_sub(orgx).wrapping_sub(MAXRADIUS)) >> MAPBLOCKSHIFT;
+        let xh =
+            (self.tmbbox[BOXRIGHT].wrapping_sub(orgx).wrapping_add(MAXRADIUS)) >> MAPBLOCKSHIFT;
+        let yl = (self.tmbbox[BOXBOTTOM].wrapping_sub(ory).wrapping_sub(MAXRADIUS)) >> MAPBLOCKSHIFT;
+        let yh =
+            (self.tmbbox[BOXTOP].wrapping_sub(ory).wrapping_add(MAXRADIUS)) >> MAPBLOCKSHIFT;
+        for by in yl..=yh {
+            for bx in xl..=xh {
+                if !self.p_block_things_iterator(bx, by, BlockPit::StompThing) {
+                    return false;
+                }
+            }
+        }
+        // the move is ok,
+        // so link the thing into its new position
+        self.p_unset_thing_position(thing);
+        self.thinkers[thing as usize].floorz = self.tmfloorz;
+        self.thinkers[thing as usize].ceilingz = self.tmceilingz;
+        self.thinkers[thing as usize].x = x;
+        self.thinkers[thing as usize].y = y;
+        self.p_set_thing_position(thing);
+        true
+    }
 
     /// `PIT_StompThing` (p_map.c).
     pub(crate) fn pit_stomp_thing(&mut self, thing: u32) -> bool {
@@ -80,12 +148,23 @@ impl Engine {
             let ld = &lvl.lines[ld_idx];
             (ld.bbox, ld.backsector, ld.flags, ld.special)
         };
-        if self.tmbbox[0] > bbox[1]
-            || self.tmbbox[1] < bbox[0]
-            || self.tmbbox[2] > bbox[3]
-            || self.tmbbox[3] < bbox[2]
+        let pcl_probe = std::env::var_os("DOOM1771_PCL").is_some()
+            && self.thinkers[self.tmthing.unwrap() as usize].player.is_some();
+        if pcl_probe {
+            eprintln!("PCL-ENTER lt={} ld={}", self.leveltime, ld_idx);
+        }
+        // AABB non-intersection against the line's box, mirroring PIT_CheckLine.
+        // Both tmbbox and the line bbox use order [BOXTOP=0, BOXBOTTOM=1, BOXLEFT=2, BOXRIGHT=3].
+        // Skip when the thing's box lies entirely to one side of the line's box.
+        if self.tmbbox[3] <= bbox[2] // BOXRIGHT_t <= BOXLEFT_l
+            || self.tmbbox[2] >= bbox[3] // BOXLEFT_t >= BOXRIGHT_l
+            || self.tmbbox[0] <= bbox[1] // BOXTOP_t  <= BOXBOTTOM_l
+            || self.tmbbox[1] >= bbox[0] // BOXBOTTOM_t >= BOXTOP_l
         {
             return true;
+        }
+        if pcl_probe {
+            eprintln!("PCL-PASS lt={} ld={}", self.leveltime, ld_idx);
         }
         let side = {
             let lvl = self.level.as_ref().unwrap();
@@ -152,48 +231,79 @@ impl Engine {
         if thing == self.tmthing.unwrap() {
             return true;
         }
-        if flags & info::MF_SKULLFLY != 0 {
-            let info_idx = self.thinkers[thing as usize].type_ as usize;
-            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[info_idx].damage;
+        // Ref PIT_CheckThing (p_map.c:299,317) checks the MOVER's (tmthing's)
+        // flags for the two branches below, not the blocked-against thing's:
+        // skull-slam and missile-hit are properties of the mover. (Root cause
+        // #5, task 1771: keying these on `flags` (the thing's) meant the
+        // missile branch never ran — every monster missile exploded on its own
+        // firer at spawn instead of passing through it, diverging demo-000
+        // at S 761 / lt 214.)
+        let mover = self.tmthing.unwrap() as usize;
+        if self.tmflags & info::MF_SKULLFLY != 0 {
+            let damage = ((self.random.p_random() % 8) + 1)
+                * info::MOBJINFO[self.thinkers[mover].type_ as usize].damage;
             self.p_damage_mobj(thing, self.tmthing, self.tmthing, damage);
-            self.thinkers[thing as usize].flags &= !info::MF_SKULLFLY;
-            self.thinkers[thing as usize].momx = 0;
-            self.thinkers[thing as usize].momy = 0;
-            let spawn = info::MOBJINFO[info_idx].spawnstate as u16;
-            self.p_set_mobj_state(thing, spawn);
-            return false;
+            self.thinkers[mover].flags &= !info::MF_SKULLFLY;
+            self.thinkers[mover].momx = 0;
+            self.thinkers[mover].momy = 0;
+            self.thinkers[mover].momz = 0;
+            let spawn = info::MOBJINFO[self.thinkers[mover].type_ as usize].spawnstate as u16;
+            self.p_set_mobj_state(self.tmthing.unwrap(), spawn);
+            return false; // stop moving
         }
-        if flags & info::MF_MISSILE != 0 {
+        if self.tmflags & info::MF_MISSILE != 0 {
+            // see if it went over / under
+            let mz = self.thinkers[mover].z;
+            let mh = self.thinkers[mover].height;
             let zi = self.thinkers[thing as usize].z;
             let hi = self.thinkers[thing as usize].height;
-            if zi > self.thinkers[thing as usize].z.wrapping_add(hi) {
-                return true;
+            if mz > zi.wrapping_add(hi) {
+                return true; // overhead
             }
-            if zi.wrapping_add(hi) < self.thinkers[thing as usize].z {
-                return true;
+            if mz.wrapping_add(mh) < zi {
+                return true; // underneath
             }
-            // target species check (deh_species_infighting) omitted: single-species.
-            if !self.p_mobj_info_shootable(self.thinkers[thing as usize].type_) {
+            // Don't hit same species as originator.
+            if let Some(t) = self.thinkers[mover].target {
+                let ttype = self.thinkers[t as usize].type_;
+                let ttype2 = self.thinkers[thing as usize].type_;
+                if ttype == ttype2
+                    || (ttype == info::MT_KNIGHT as i32 && ttype2 == info::MT_BRUISER as i32)
+                    || (ttype == info::MT_BRUISER as i32 && ttype2 == info::MT_KNIGHT as i32)
+                {
+                    if thing == t {
+                        // the blocker IS the firer — pass through
+                        return true;
+                    }
+                    // deh_species_infighting = 0 (DEH_DEFAULT_SPECIES_INFIGHTING):
+                    // explode, but do no damage; players may still be hit.
+                    if ttype2 != info::MT_PLAYER as i32 {
+                        return false;
+                    }
+                }
+            }
+            if flags & info::MF_SHOOTABLE == 0 {
+                // didn't do any damage
                 return flags & info::MF_SOLID == 0;
             }
-            let info_idx = self.thinkers[thing as usize].type_ as usize;
-            let damage = ((self.random.p_random() % 8) + 1) * info::MOBJINFO[info_idx].damage;
-            let target = self.thinkers[thing as usize].target;
-            self.p_damage_mobj(thing, self.tmthing, target, damage);
-            return false;
+            // damage / explode
+            let damage = ((self.random.p_random() % 8) + 1)
+                * info::MOBJINFO[self.thinkers[mover].type_ as usize].damage;
+            self.p_damage_mobj(thing, self.tmthing, self.thinkers[mover].target, damage);
+            return false; // don't traverse any more
         }
         if flags & info::MF_SPECIAL != 0 {
-            let solid = info::MF_SOLID;
+            // Ref PIT_CheckThing (p_map.c): `solid = thing->flags & MF_SOLID;
+            // ... return !solid;`. This was the bare constant `info::MF_SOLID`
+            // (=2), so `solid == 0` was always false and every MF_SPECIAL thing
+            // blocked the move even when non-solid (items impassable).
+            let solid = flags & info::MF_SOLID;
             if self.tmflags & info::MF_PICKUP != 0 {
                 self.p_touch_special_thing(thing, self.tmthing.unwrap());
             }
             return solid == 0;
         }
         flags & info::MF_SOLID == 0
-    }
-
-    fn p_mobj_info_shootable(&self, type_: i32) -> bool {
-        info::MOBJINFO[type_ as usize].flags & info::MF_SHOOTABLE != 0
     }
 
     /// `P_CheckPosition` (p_map.c).
@@ -232,10 +342,14 @@ impl Engine {
             let bm = &self.level.as_ref().unwrap().blockmap;
             (bm.orgx, bm.ory)
         };
-        let xl = ((x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
+        let xl = (x.wrapping_sub(radius).wrapping_sub(orgx).wrapping_sub(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let xh = (x.wrapping_add(radius).wrapping_sub(orgx).wrapping_add(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let yl = (y.wrapping_sub(radius).wrapping_sub(ory).wrapping_sub(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
+        let yh = (y.wrapping_add(radius).wrapping_sub(ory).wrapping_add(crate::p_setup::MAXRADIUS))
+            >> crate::p_setup::MAPBLOCKSHIFT;
         for by in yl..=yh {
             for bx in xl..=xh {
                 if !self.p_block_things_iterator(bx, by, BlockPit::CheckThing) {
@@ -244,10 +358,10 @@ impl Engine {
             }
         }
         // Block lines in the box.
-        let xl = ((x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
+        let xl = (x.wrapping_sub(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let xh = (x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yl = (y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yh = (y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
         for by in yl..=yh {
             for bx in xl..=xh {
                 if !self.p_block_lines_iterator(bx, by, BlockPit::CheckLine) {
@@ -261,8 +375,24 @@ impl Engine {
     /// `P_TryMove` (p_map.c).
     pub fn p_try_move(&mut self, thing: u32, x: i32, y: i32) -> bool {
         self.floatok = false;
+        let ptm_probe =
+            std::env::var_os("DOOM1771_PTM").is_some() && self.thinkers[thing as usize].player.is_some();
         if !self.p_check_position(thing, x, y) {
+            if ptm_probe {
+                eprintln!("PTM lt={} x={x} y={y} checkpos=FAIL", self.leveltime);
+            }
             return false;
+        }
+        if ptm_probe {
+            eprintln!(
+                "PTM lt={} x={x} y={y} z={} tmfloorz={} tmceil={} dropoff={} sub={:?}",
+                self.leveltime,
+                self.thinkers[thing as usize].z,
+                self.tmfloorz,
+                self.tmceilingz,
+                self.tmdropoffz,
+                self.thinkers[thing as usize].subsector
+            );
         }
         let flags = self.thinkers[thing as usize].flags;
         let height = self.thinkers[thing as usize].height;
@@ -285,8 +415,8 @@ impl Engine {
             }
         }
         self.p_unset_thing_position(thing);
-        let oldx = x;
-        let oldy = y;
+        let oldx = self.thinkers[thing as usize].x;
+        let oldy = self.thinkers[thing as usize].y;
         self.thinkers[thing as usize].floorz = self.tmfloorz;
         self.thinkers[thing as usize].ceilingz = self.tmceilingz;
         self.thinkers[thing as usize].x = x;
@@ -313,55 +443,9 @@ impl Engine {
                 }
             }
         }
-        true
-    }
-
-    /// `P_TeleportMove` (p_map.c).
-    pub fn p_teleport_move(&mut self, thing: u32, x: i32, y: i32) -> bool {
-        self.tmthing = Some(thing);
-        self.tmflags = self.thinkers[thing as usize].flags;
-        self.tmx = x;
-        self.tmy = y;
-        let radius = self.thinkers[thing as usize].radius;
-        self.tmbbox = [
-            y.wrapping_add(radius),
-            y.wrapping_sub(radius),
-            x.wrapping_sub(radius),
-            x.wrapping_add(radius),
-        ];
-        let newsubsec = {
-            let lvl = self.level.as_ref().unwrap();
-            self.r_point_in_subsector(lvl, x, y)
-        };
-        self.ceilingline = None;
-        let (fh, ch) = {
-            let lvl = self.level.as_ref().unwrap();
-            let sec = lvl.subsectors[newsubsec as usize].sector.unwrap();
-            (lvl.sectors[sec].floorheight, lvl.sectors[sec].ceilingheight)
-        };
-        self.tmfloorz = fh;
-        self.tmdropoffz = fh;
-        self.tmceilingz = ch;
-        self.validcount += 1;
-        self.numspechit = 0;
-        let bm = &self.level.as_ref().unwrap().blockmap;
-        let xl = ((x.wrapping_sub(radius).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((x.wrapping_add(radius).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((y.wrapping_sub(radius).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((y.wrapping_add(radius).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        for by in yl..=yh {
-            for bx in xl..=xh {
-                if !self.p_block_things_iterator(bx, by, BlockPit::StompThing) {
-                    return false;
-                }
-            }
+        if ptm_probe {
+            eprintln!("PTM_OK lt={}", self.leveltime);
         }
-        self.p_unset_thing_position(thing);
-        self.thinkers[thing as usize].floorz = self.tmfloorz;
-        self.thinkers[thing as usize].ceilingz = self.tmceilingz;
-        self.thinkers[thing as usize].x = x;
-        self.thinkers[thing as usize].y = y;
-        self.p_set_thing_position(thing);
         true
     }
 
@@ -441,6 +525,12 @@ impl Engine {
             if side != 0 {
                 return true;
             }
+            // ref: one-sided FRONT side (P_PointOnLineSide false) does
+            // `goto isblocking` (update bestslidefrac, return false/stop). The
+            // port previously fell through to the trailing `return true`, so it
+            // NEVER blocked on one-sided lines (bestslidefrac stayed FRACUNIT+1
+            // -> forced the stairstep path).
+            return self.slide_blocking(in_idx, li);
         } else {
             self.p_line_opening(li);
             let height = self.thinkers[self.slidemo.unwrap() as usize].height;
@@ -456,7 +546,6 @@ impl Engine {
             }
             return true;
         }
-        true
     }
 
     fn slide_blocking(&mut self, in_idx: usize, li: usize) -> bool {
@@ -484,24 +573,23 @@ impl Engine {
             let x = self.thinkers[mo as usize].x;
             let y = self.thinkers[mo as usize].y;
             if momx > 0 {
-                self.leadx = x;
+                self.leadx = x.wrapping_add(self.thinkers[mo as usize].radius);
                 self.trailx = x.wrapping_sub(self.thinkers[mo as usize].radius);
             } else {
                 self.leadx = x.wrapping_sub(self.thinkers[mo as usize].radius);
-                self.trailx = x;
+                self.trailx = x.wrapping_add(self.thinkers[mo as usize].radius);
             }
             if momy > 0 {
-                self.leady = y;
+                self.leady = y.wrapping_add(self.thinkers[mo as usize].radius);
                 self.traily = y.wrapping_sub(self.thinkers[mo as usize].radius);
             } else {
                 self.leady = y.wrapping_sub(self.thinkers[mo as usize].radius);
-                self.traily = y;
+                self.traily = y.wrapping_add(self.thinkers[mo as usize].radius);
             }
             self.bestslidefrac = FRACUNIT + 1;
             self.p_path_traverse(self.leadx, self.leady, self.leadx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.trailx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.leadx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
-            self.p_path_traverse(self.leadx, self.leady, self.trailx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
+            self.p_path_traverse(self.trailx, self.leady, self.trailx.wrapping_add(momx), self.leady.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
+            self.p_path_traverse(self.leadx, self.traily, self.leadx.wrapping_add(momx), self.traily.wrapping_add(momy), PT_ADDLINES, TravFn::Slide);
             if self.bestslidefrac == FRACUNIT + 1 {
                 self.slide_stairstep(mo);
                 return;
@@ -511,8 +599,10 @@ impl Engine {
                 let newx = fixed_mul(momx, self.bestslidefrac);
                 let newy = fixed_mul(momy, self.bestslidefrac);
                 if !self.p_try_move(mo, x.wrapping_add(newx), y.wrapping_add(newy)) {
+                    // ref: `goto stairstep` -> stairstep move then RETURN
+                    // (not retry); the port previously restarted the loop.
                     self.slide_stairstep(mo);
-                    continue 'retry;
+                    return;
                 }
             }
             self.bestslidefrac = FRACUNIT.wrapping_sub(self.bestslidefrac.wrapping_add(0x800));
@@ -528,9 +618,17 @@ impl Engine {
             self.p_hit_slide_line(bl);
             self.thinkers[mo as usize].momx = self.tmxmove;
             self.thinkers[mo as usize].momy = self.tmymove;
-            if !self.p_try_move(mo, x.wrapping_add(self.tmxmove), y.wrapping_add(self.tmymove)) {
+            // ref reads mo->x/mo->y FRESH here (the first P_TryMove advanced
+            // them by newx/newy); the port previously reused the x/y captured
+            // at the top of the retry iteration (stale after the first move).
+            let curx = self.thinkers[mo as usize].x;
+            let cury = self.thinkers[mo as usize].y;
+            if !self.p_try_move(mo, curx.wrapping_add(self.tmxmove), cury.wrapping_add(self.tmymove)) {
                 continue 'retry;
             }
+            // ref falls through to the end of the function on success; the
+            // port's loop previously restarted (no break/return).
+            return;
         }
     }
 
@@ -620,13 +718,23 @@ impl Engine {
         if thingbottomslope > self.topslope {
             return true;
         }
-        if thingtopslope > self.topslope {
-            self.topslope = thingtopslope;
+        // C clamps LOCALS (p_map.c PTR_AimTraverse) — not the globals:
+        //   if (thingtopslope > topslope) thingtopslope = topslope;
+        //   if (thingbottomslope < bottomslope) thingbottomslope = bottomslope;
+        //   aimslope = (thingtopslope+thingbottomslope)/2;
+        // The port previously wrote the clamped values back into the globals
+        // in the opposite direction, so whenever a two-sided line had narrowed
+        // topslope/bottomslope and the target poked outside the window, aimslope
+        // differed from ref (blood spawned at a different z — task 1771 tic 419).
+        let mut tt = thingtopslope;
+        let mut bt = thingbottomslope;
+        if tt > self.topslope {
+            tt = self.topslope;
         }
-        if thingbottomslope < self.bottomslope {
-            self.bottomslope = thingbottomslope;
+        if bt < self.bottomslope {
+            bt = self.bottomslope;
         }
-        self.aimslope = (self.topslope + self.bottomslope) / 2;
+        self.aimslope = (tt + bt) / 2;
         self.linetarget = Some(th);
         false
     }
@@ -668,8 +776,37 @@ impl Engine {
             if flags & ML_TWOSIDED == 0 {
                 return self.shoot_hit_line(in_idx, li);
             }
+            // crosses a two-sided line: P_LineOpening, then the shot
+            // CONTINUES through the opening unless its slope is outside
+            // (ref PTR_ShootTraverse, p_map.c:955-990). Before this the port
+            // stopped at EVERY two-sided line, so shots puffed on window
+            // lines and triggered their shoot-specials instead of continuing
+            // to the target behind.
             self.p_line_opening(li);
-            return self.shoot_hit_line(in_idx, li);
+            let frac = self.intercepts[in_idx].frac;
+            let dist = fixed_mul(self.attackrange, frac);
+            let blocked = {
+                let lvl = self.level.as_ref().unwrap();
+                let ld = &lvl.lines[li];
+                let open_bottom = fixed_div(self.openbottom.wrapping_sub(self.shootz), dist);
+                let open_top = fixed_div(self.opentop.wrapping_sub(self.shootz), dist);
+                match ld.backsector {
+                    // e6y missing-back-side emulation: check both
+                    None => open_bottom > self.aimslope || open_top < self.aimslope,
+                    Some(b) => {
+                        let front = &lvl.sectors[ld.frontsector.unwrap()];
+                        let back = &lvl.sectors[b];
+                        (front.floorheight != back.floorheight
+                            && open_bottom > self.aimslope)
+                            || (front.ceilingheight != back.ceilingheight
+                                && open_top < self.aimslope)
+                    }
+                }
+            };
+            if blocked {
+                return self.shoot_hit_line(in_idx, li);
+            }
+            return true;
         }
         let th = self.intercepts[in_idx].thing.unwrap();
         if th == self.shootthing.unwrap() {
@@ -678,10 +815,38 @@ impl Engine {
         if self.thinkers[th as usize].flags & info::MF_SHOOTABLE == 0 {
             return true;
         }
+        // check angles to see if the thing can be aimed at (ref p_map.c:1027-1040):
+        // a shot that passes OVER the thing's top or UNDER its bottom continues
+        // past it. This was missing — at lt=400 (demo frame 1133) a shot that
+        // ref passes over #218's head "hit" it here (blood + 6 damage +
+        // pain-roll prnd + push), cascading the whole demo-002-005 divergence.
+        let dist = fixed_mul(self.attackrange, self.intercepts[in_idx].frac);
+        let (tz, theight) = {
+            let t = &self.thinkers[th as usize];
+            (t.z, t.height)
+        };
+        let thingtopslope =
+            fixed_div(tz.wrapping_add(theight).wrapping_sub(self.shootz), dist);
+        if thingtopslope < self.aimslope {
+            return true; // shot over the thing
+        }
+        let thingbottomslope = fixed_div(tz.wrapping_sub(self.shootz), dist);
+        if thingbottomslope > self.aimslope {
+            return true; // shot under the thing
+        }
         let frac = self.intercepts[in_idx].frac.wrapping_sub(fixed_div(10 * FRACUNIT, self.attackrange));
         let x = self.trace.x.wrapping_add(fixed_mul(self.trace.dx, frac));
         let y = self.trace.y.wrapping_add(fixed_mul(self.trace.dy, frac));
         let z = self.shootz.wrapping_add(fixed_mul(self.aimslope, fixed_mul(frac, self.attackrange)));
+        if std::env::var_os("DOOM1771_COMBAT").is_some() {
+            eprintln!(
+                "COMBAT la_thing lt={} th={} type={} dmg={}",
+                self.leveltime,
+                th,
+                self.thinkers[th as usize].type_,
+                self.la_damage
+            );
+        }
         if self.thinkers[th as usize].flags & info::MF_NOBLOOD != 0 {
             self.p_spawn_puff(x, y, z);
         } else {
@@ -710,6 +875,9 @@ impl Engine {
                     return false;
                 }
             }
+        }
+        if std::env::var_os("DOOM1771_COMBAT").is_some() {
+            eprintln!("COMBAT la_wall lt={} li={}", self.leveltime, li);
         }
         self.p_spawn_puff(x, y, z);
         false
@@ -839,7 +1007,9 @@ impl Engine {
             return true;
         }
         self.nofit = true;
-        if self.crushchange && self.leveltime & 3 != 0 {
+        // ref p_map.c PIT_ChangeSector: `if (crushchange && !(leveltime&3))` --
+        // spray crush blood only on tics where leveltime is a multiple of 4.
+        if self.crushchange && (self.leveltime & 3) == 0 {
             self.p_damage_mobj(thing, None, None, 10);
             let (x, y, z, height) = {
                 let t = &self.thinkers[thing as usize];
