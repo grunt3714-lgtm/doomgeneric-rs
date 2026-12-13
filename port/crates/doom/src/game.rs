@@ -7,6 +7,7 @@
 //! observe is implemented exactly as the C does.
 
 use crate::engine::Engine;
+use crate::p_setup::FRACUNIT;
 
 pub const MAXPLAYERS: usize = 4;
 pub const NET_MAXPLAYERS: usize = 8; // net_defs.h:37
@@ -338,6 +339,7 @@ impl Engine {
                 GA_NOTHING => break,
                 GA_LOADLEVEL => self.g_do_load_level(),
                 GA_PLAYDEMO => self.g_do_play_demo(),
+                GA_NEWGAME => self.g_do_new_game(),
                 // ga_newgame (-warp / new game), save / load / level-exit /
                 // victory / screenshot are other tasks' engines (play, 1048,
                 // finale); none fires from an attract demo, so they are
@@ -453,6 +455,23 @@ impl Engine {
         self.gameaction = GA_NEWGAME;
     }
 
+    /// `G_DoNewGame` (g_game.c:1710).
+    pub fn g_do_new_game(&mut self) {
+        self.demoplayback = false;
+        self.netdemo = false;
+        self.netgame = false;
+        self.deathmatch = 0;
+        self.playeringame[1] = false;
+        self.playeringame[2] = false;
+        self.playeringame[3] = false;
+        self.respawnparm = false;
+        self.fastparm = false;
+        self.nomonsters = false;
+        self.consoleplayer = 0;
+        self.g_init_new(self.d_skill, self.d_episode, self.d_map);
+        self.gameaction = GA_NOTHING;
+    }
+
     /// `P_SaveGameFile` (p_saveg.c:61): `savedir/doomsav<slot>.dsg`.
     pub fn p_save_game_file(&self, slot: i32) -> String {
         let dir = crate::menu::c_str(&self.savegamedir);
@@ -464,12 +483,135 @@ impl Engine {
     /// mouse / joystick sections all read false so nothing else is set.
     /// `chatchar` comes from the (empty) chatmail queue.
     pub fn g_build_ticcmd(&mut self, cmd: &mut TicCmd, maketic: i32) {
+        const KEY_RIGHT: usize = 0xae;
+        const KEY_LEFT: usize = 0xac;
+        const KEY_UP: usize = 0xad;
+        const KEY_DOWN: usize = 0xaf;
+        const KEY_STRAFELEFT: usize = 0xa0;
+        const KEY_STRAFERIGHT: usize = 0xa1;
+        const KEY_FIRE: usize = 0xa3;
+        const KEY_USE: usize = 0xa2;
+        const KEY_STRAFE: usize = 0x80 + 0x38; // KEY_RALT
+        const KEY_SPEED: usize = 0x80 + 0x36; // KEY_RSHIFT
+        const FORWARDMOVE: [i32; 2] = [0x19, 0x32];
+        const SIDEMOVE: [i32; 2] = [0x18, 0x28];
+        const ANGLETURN: [i32; 3] = [640, 1280, 320];
+        const SLOWTURNTICS: i32 = 6;
+        const BT_WEAPONSHIFT: u8 = 3;
+
+        *cmd = TicCmd::default();
         cmd.consistancy =
             self.consistancy[self.consoleplayer as usize][(maketic as usize) % BACKUPTICS];
-        // Key state is all false at the title screen: forwardmove, sidemove
-        // and angleturn stay 0; the speed/turn tables are never read.
-        // Mouse and joystick input likewise never arrives (no events).
+
+        let k = |s: &Engine, key: usize| s.gamekeydown[key];
+        let strafe = k(self, KEY_STRAFE);
+        let speed = if k(self, KEY_SPEED) { 1usize } else { 0usize };
+
+        let mut forward: i32 = 0;
+        let mut side: i32 = 0;
+        let mut angleturn: i32 = 0;
+
+        // use two stage accelerative turning on the keyboard
+        if self.joyxmove != 0 || k(self, KEY_RIGHT) || k(self, KEY_LEFT) {
+            self.turnheld += self.ticdup;
+        } else {
+            self.turnheld = 0;
+        }
+        let tspeed = if self.turnheld < SLOWTURNTICS { 2 } else { speed };
+
+        if strafe {
+            if k(self, KEY_RIGHT) {
+                side += SIDEMOVE[speed];
+            }
+            if k(self, KEY_LEFT) {
+                side -= SIDEMOVE[speed];
+            }
+            if self.joyxmove > 0 {
+                side += SIDEMOVE[speed];
+            }
+            if self.joyxmove < 0 {
+                side -= SIDEMOVE[speed];
+            }
+        } else {
+            if k(self, KEY_RIGHT) {
+                angleturn -= ANGLETURN[tspeed];
+            }
+            if k(self, KEY_LEFT) {
+                angleturn += ANGLETURN[tspeed];
+            }
+            if self.joyxmove > 0 {
+                angleturn -= ANGLETURN[tspeed];
+            }
+            if self.joyxmove < 0 {
+                angleturn += ANGLETURN[tspeed];
+            }
+        }
+
+        if k(self, KEY_UP) {
+            forward += FORWARDMOVE[speed];
+        }
+        if k(self, KEY_DOWN) {
+            forward -= FORWARDMOVE[speed];
+        }
+        if self.joyymove < 0 {
+            forward += FORWARDMOVE[speed];
+        }
+        if self.joyymove > 0 {
+            forward -= FORWARDMOVE[speed];
+        }
+        if k(self, KEY_STRAFELEFT) || self.joystrafemove < 0 {
+            side -= SIDEMOVE[speed];
+        }
+        if k(self, KEY_STRAFERIGHT) || self.joystrafemove > 0 {
+            side += SIDEMOVE[speed];
+        }
+
+        // buttons
         cmd.chatchar = self.hu_dequeue_chat_char();
+
+        if k(self, KEY_FIRE) {
+            cmd.buttons |= BT_ATTACK;
+        }
+        if k(self, KEY_USE) {
+            cmd.buttons |= BT_USE;
+            // clear double clicks if hit use button
+            self.dclicks = 0;
+        }
+
+        // weapon keys ('1'..'8'); the next/previous weapon keys are unbound
+        // (key_prevweapon = key_nextweapon = 0), so next_weapon stays 0.
+        for i in 0..8usize {
+            if k(self, b'1' as usize + i) {
+                cmd.buttons |= BT_CHANGE;
+                cmd.buttons |= (i as u8) << BT_WEAPONSHIFT;
+                break;
+            }
+        }
+        self.next_weapon = 0;
+
+        // The mouse never sends events in the harness (mousex = mousey = 0,
+        // no mouse buttons), so forward/side get nothing from it.
+        self.mousex = 0;
+        self.mousey = 0;
+
+        let maxplmove = FORWARDMOVE[1];
+        forward = forward.clamp(-maxplmove, maxplmove);
+        side = side.clamp(-maxplmove, maxplmove);
+
+        cmd.angleturn = cmd.angleturn.wrapping_add(angleturn as i16);
+        cmd.forwardmove = cmd.forwardmove.wrapping_add(forward as i8);
+        cmd.sidemove = cmd.sidemove.wrapping_add(side as i8);
+
+        // special buttons
+        if self.sendpause {
+            self.sendpause = false;
+            cmd.buttons = BT_SPECIAL | BTS_PAUSE as u8;
+        }
+        if self.sendsave {
+            self.sendsave = false;
+            cmd.buttons = BT_SPECIAL | (BTS_SAVEGAME as u8) | ((self.savegameslot as u8) << 2);
+        }
+        // lowres_turn is false (default config).
     }
 
     /// `G_Responder` (g_game.c:~740).
@@ -491,7 +633,10 @@ impl Engine {
         }
         match ev.typ {
             EV_KEYDOWN => {
-                if ev.data1 >= 0 && (ev.data1 as usize) < NUMKEYS {
+                if ev.data1 == 0xff {
+                    // key_pause
+                    self.sendpause = true;
+                } else if ev.data1 >= 0 && (ev.data1 as usize) < NUMKEYS {
                     self.gamekeydown[ev.data1 as usize] = true;
                 }
                 true
@@ -664,15 +809,20 @@ impl Engine {
             self.respawnmonsters = false;
         }
 
-        // The fast / nightmare state-tic adjustment mutates the shared
-        // `states[]` tics and `mobjinfo[]` speeds. The port keeps those as
-        // const tables; the attract-loop demos are not recorded on nightmare
-        // and the build is not -fast, so neither branch fires here. Building
-        // the mutable tables is deferred until a case needs it (NOTES).
         if self.fastparm || (skill == 4 && self.gameskill != 4) {
-            // halve S_SARG_RUN1..S_SARG_PAIN2 tics; skull speeds 20*FRACUNIT
+            for i in crate::info::S_SARG_RUN1 as usize..=crate::info::S_SARG_PAIN2 as usize {
+                self.state_tics[i] >>= 1;
+            }
+            self.mobj_speed[crate::info::MT_BRUISERSHOT as usize] = 20 * FRACUNIT;
+            self.mobj_speed[crate::info::MT_HEADSHOT as usize] = 20 * FRACUNIT;
+            self.mobj_speed[crate::info::MT_TROOPSHOT as usize] = 20 * FRACUNIT;
         } else if skill != 4 && self.gameskill == 4 {
-            // double those tics; skull speeds 15/10/10*FRACUNIT
+            for i in crate::info::S_SARG_RUN1 as usize..=crate::info::S_SARG_PAIN2 as usize {
+                self.state_tics[i] <<= 1;
+            }
+            self.mobj_speed[crate::info::MT_BRUISERSHOT as usize] = 15 * FRACUNIT;
+            self.mobj_speed[crate::info::MT_HEADSHOT as usize] = 10 * FRACUNIT;
+            self.mobj_speed[crate::info::MT_TROOPSHOT as usize] = 10 * FRACUNIT;
         }
 
         // force players to be initialized upon first level load
@@ -721,7 +871,8 @@ impl Engine {
         // skyflatnum = R_FlatNumForName (SKYFLATNAME): F_SKY1 is the first
         // flat (index 0); the renderer is not wired yet, so the value is
         // recorded but unread (state mode ignores V lines).
-        self.skyflatnum = crate::p_map::SKYFLATNUM as i32;
+        let firstflat = self.wads.get_num_for_name(b"F_START") as i32 + 1;
+        self.skyflatnum = self.wads.check_num_for_name(b"F_SKY1") - firstflat;
 
         // The "Sky never changes in Doom II" fix only applies to the Final
         // Doom / Chex executables; Freedoom is neither.
@@ -809,6 +960,8 @@ impl Engine {
         p.secretcount = secretcount;
         // C: p->usedown = p->attackdown = true; usedown is not state-hashed.
         p.attackdown = true;
+        self.usedown = true;
+        let p = &mut self.players[playernum as usize];
         p.playerstate = crate::game::PST_LIVE;
         p.health = 100; // deh_initial_health
         p.readyweapon = crate::info::WP_PISTOL;

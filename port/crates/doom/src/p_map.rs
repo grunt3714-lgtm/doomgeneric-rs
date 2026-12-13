@@ -863,15 +863,16 @@ impl Engine {
         let x = self.trace.x.wrapping_add(fixed_mul(self.trace.dx, frac));
         let y = self.trace.y.wrapping_add(fixed_mul(self.trace.dy, frac));
         let z = self.shootz.wrapping_add(fixed_mul(self.aimslope, fixed_mul(frac, self.attackrange)));
+        let sky = self.skyflatnum;
         let lvl = self.level.as_ref().unwrap();
         let ld = &lvl.lines[li];
         let front = &lvl.sectors[ld.frontsector.unwrap()];
-        if front.ceilingpic == SKYFLATNUM {
+        if front.ceilingpic as i32 == sky {
             if z > front.ceilingheight {
                 return false;
             }
             if let Some(b) = ld.backsector {
-                if lvl.sectors[b].ceilingpic == SKYFLATNUM {
+                if lvl.sectors[b].ceilingpic as i32 == sky {
                     return false;
                 }
             }

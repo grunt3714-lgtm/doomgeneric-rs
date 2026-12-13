@@ -103,7 +103,7 @@ impl Engine {
         } else {
             num = CLIPAMMO[ammo as usize] / 2;
         }
-        if self.gameskill == 1 || self.gameskill == 5 {
+        if self.gameskill == 0 || self.gameskill == 4 {
             // sk_baby / sk_nightmare
             num <<= 1;
         }
@@ -706,7 +706,7 @@ impl Engine {
         }
         let player = self.thinkers[ti].player;
         let mut damage = damage;
-        if player.is_some() && self.gameskill == 1 {
+        if player.is_some() && self.gameskill == 0 {
             // sk_baby: take half damage in trainer mode.
             damage >>= 1;
         }

@@ -217,13 +217,8 @@ impl Engine {
     /// `P_DropWeapon` (p_pspr.c).
     pub fn p_drop_weapon(&mut self, player: u32) {
         let p = player as usize;
-        self.players[p].readyweapon = WP_FIST;
-        for i in 0..NUMPSPRITES {
-            self.players[p].psprites[i].state = None;
-            self.players[p].psprites[i].tics = -1;
-            self.players[p].psprites[i].sx = 160 * FRACUNIT;
-            self.players[p].psprites[i].sy = 168 * FRACUNIT;
-        }
+        let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
+        self.p_set_psprite(PS_WEAPON, state);
     }
 
     /// `DecreaseAmmo` (p_pspr.c), inlined as a method.
@@ -342,14 +337,14 @@ impl Engine {
     /// `A_Raise` (p_pspr.c).
     pub fn a_raise(&mut self, player: u32) {
         let p = player as usize;
-        let mut sy = self.players[p].psprites[PS_WEAPON].sy;
-        sy -= RAISESPEED;
-        if sy < WEAPONTOP {
-            sy = WEAPONTOP;
-            let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].readystate);
-            self.p_set_psprite(PS_WEAPON, state);
+        self.players[p].psprites[PS_WEAPON].sy -= RAISESPEED;
+        if self.players[p].psprites[PS_WEAPON].sy > WEAPONTOP {
+            return;
         }
-        self.players[p].psprites[PS_WEAPON].sy = sy;
+        self.players[p].psprites[PS_WEAPON].sy = WEAPONTOP;
+        // The weapon has been raised all the way, so change to the ready state.
+        let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].readystate);
+        self.p_set_psprite(PS_WEAPON, state);
     }
 
     /// `A_GunFlash` (p_pspr.c).
@@ -471,7 +466,7 @@ impl Engine {
             if self.linetarget.is_none() {
                 an = self.p_aim_line_attack(
                     actor,
-                    self.thinkers[actor as usize].angle.wrapping_sub(2 << 26),
+                    self.thinkers[actor as usize].angle.wrapping_sub(1 << 26),
                     16 * 64 * FRACUNIT,
                 );
             }
@@ -606,7 +601,7 @@ impl Engine {
                 self.thinkers[th as usize].target = Some(mo);
                 self.thinkers[th as usize].angle = angle;
                 let an = angle >> ANGLETOFINESHIFT;
-                let speed = MOBJINFO[info::MT_BFG as usize].speed;
+                let speed = self.mobj_speed[info::MT_BFG as usize];
                 self.thinkers[th as usize].momx = fixed_mul(speed, finecosine(an));
                 self.thinkers[th as usize].momy = fixed_mul(speed, finesine(an));
                 self.thinkers[th as usize].momz = fixed_mul(speed, slope);

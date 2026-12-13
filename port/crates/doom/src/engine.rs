@@ -91,6 +91,10 @@ pub struct Engine {
     pub gameskill: i32,
     /// `fastparm` (g_game.c): the -fast cheat / skill default.
     pub fastparm: bool,
+    /// `states[].tics` and `mobjinfo[].speed` as G_InitNew's -fast / nightmare
+    /// adjustment mutates them (the const tables hold the initial values).
+    pub state_tics: Vec<i32>,
+    pub mobj_speed: Vec<i32>,
     pub gameepisode: i32,
     pub gamemap: i32,
     pub paused: bool,
@@ -496,6 +500,8 @@ impl Engine {
             gameaction: GA_NOTHING,
             gameskill: 0,
             fastparm: false,
+            state_tics: crate::info::STATES.iter().map(|s| s.tics).collect(),
+            mobj_speed: crate::info::MOBJINFO.iter().map(|m| m.speed).collect(),
             gameepisode: 0,
             gamemap: 0,
             paused: false,
@@ -888,7 +894,11 @@ impl Engine {
         self.storedemo = false;
         self.startloadgame = -1;
 
-        self.d_start_title();
+        if self.autostart || self.netgame {
+            self.g_init_new(self.startskill, self.startepisode, self.startmap);
+        } else {
+            self.d_start_title();
+        }
         self.d_doom_loop();
     }
 
@@ -896,10 +906,44 @@ impl Engine {
     /// demo parms. All absent in the title cases; each one only feeds level
     /// play, so the parser records nothing observable here.
     fn parse_params(&mut self) {
-        // -skill / -attack / -proxy ... : level play.
-        // -timer : leveltime display.
-        // -playdemo/-weludemo/-fastdemo/-emergy: demo play (not title).
-        // The title cases pass only -iwad, handled in d_find_iwad.
+        use crate::argv::{check_parm, check_parm_with_args};
+        self.nomonsters = check_parm(&self.args, "-nomonsters") > 0;
+        self.respawnparm = check_parm(&self.args, "-respawn") > 0;
+        self.fastparm = check_parm(&self.args, "-fast") > 0;
+
+        // get skill / episode / map from parms
+        self.startskill = 2; // sk_medium
+        self.startepisode = 1;
+        self.startmap = 1;
+        self.autostart = false;
+
+        let first = |s: &str| s.bytes().next().map_or(0, |b| b as i32);
+        let p = check_parm_with_args(&self.args, "-skill", 1);
+        if p > 0 {
+            self.startskill = first(&self.args[p as usize + 1]) - '1' as i32;
+            self.autostart = true;
+        }
+        let p = check_parm_with_args(&self.args, "-episode", 1);
+        if p > 0 {
+            self.startepisode = first(&self.args[p as usize + 1]) - '0' as i32;
+            self.startmap = 1;
+            self.autostart = true;
+        }
+        let p = check_parm_with_args(&self.args, "-warp", 1);
+        if p > 0 {
+            let p = p as usize;
+            if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+                self.startmap = atoi(&self.args[p + 1]);
+            } else {
+                self.startepisode = first(&self.args[p + 1]) - '0' as i32;
+                self.startmap = if p + 2 < self.args.len() {
+                    first(&self.args[p + 2]) - '0' as i32
+                } else {
+                    1
+                };
+            }
+            self.autostart = true;
+        }
     }
 
     /// `D_FindIWAD(IWAD_MASK_DOOM, &gamemission)` (d_iwad.c:702). The title
@@ -1504,3 +1548,20 @@ const IWADS: [(&str, i32); 14] = [
     ("hexen.wad", MISSION_HEXEN),
     ("strife1.wad", MISSION_STRIFE),
 ];
+/// C `atoi`: optional leading whitespace and sign, then decimal digits.
+fn atoi(s: &str) -> i32 {
+    let t = s.trim_start();
+    let (neg, t) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let mut v: i32 = 0;
+    for b in t.bytes() {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        v = v.wrapping_mul(10).wrapping_add((b - b'0') as i32);
+    }
+    if neg { v.wrapping_neg() } else { v }
+}

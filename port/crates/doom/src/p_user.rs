@@ -6,12 +6,12 @@
 //! view bob, use-lines, powers tick-down) are implemented here.
 
 use crate::engine::Engine;
-use crate::game::{PST_DEAD, PST_LIVE, BT_USE};
+use crate::game::{PST_DEAD, PST_LIVE, BT_CHANGE, BT_SPECIAL, BT_USE};
 use crate::info;
 use crate::m_fixed::fixed_mul;
 use crate::p_mobj::{CF_NOCLIP, CF_NOMOMENTUM, MAXBOB, VIEWHEIGHT};
 use crate::p_setup::FRACUNIT;
-use crate::tables_math::{finesine, finecosine, ANG90, FINEANGLES, FINEMASK};
+use crate::tables_math::{finesine, finecosine, ANG180, ANG5, ANG90, FINEANGLES, FINEMASK};
 
 impl Engine {
     /// `P_Thrust` (p_user.c): add momentum along `angle`.
@@ -108,19 +108,23 @@ impl Engine {
         }
     }
 
-    /// `P_PlayerThink` (p_user.c), movement-relevant subset.
+    /// `P_PlayerThink` (p_user.c:232).
     pub fn p_player_think(&mut self, player: u32) {
+        const BT_WEAPONMASK: u8 = 8 + 16 + 32;
+        const BT_WEAPONSHIFT: u8 = 3;
+        const INVERSECOLORMAP: i32 = 32;
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // fixme: do this in the cheat code
         if self.players[p].cheats & CF_NOCLIP != 0 {
             self.thinkers[mo as usize].flags |= crate::info::MF_NOCLIP;
         } else {
             self.thinkers[mo as usize].flags &= !crate::info::MF_NOCLIP;
         }
+        // chain saw run forward
         if self.thinkers[mo as usize].flags & crate::info::MF_JUSTATTACKED != 0 {
-            // chainsaw run
             self.players[p].cmd.angleturn = 0;
-            self.players[p].cmd.forwardmove = 100;
+            self.players[p].cmd.forwardmove = (0xc800 / 512) as i8;
             self.players[p].cmd.sidemove = 0;
             self.thinkers[mo as usize].flags &= !crate::info::MF_JUSTATTACKED;
         }
@@ -128,19 +132,14 @@ impl Engine {
             self.p_death_think(player);
             return;
         }
-        if self.thinkers[mo as usize].reactiontime > 0 {
+        // Move around. Reactiontime is used to prevent movement for a bit
+        // after a teleport.
+        if self.thinkers[mo as usize].reactiontime != 0 {
             self.thinkers[mo as usize].reactiontime -= 1;
         } else {
             self.p_move_player(player);
         }
-        self.thinkers[mo as usize].flags &= !crate::info::MF_SHADOW;
-        if self.players[p].powers[info::PW_INVISIBILITY as usize] > 0 {
-            self.thinkers[mo as usize].flags |= crate::info::MF_SHADOW;
-        }
         self.p_calc_height(player);
-        // C (p_user.c): if the player's origin sector has a special,
-        // P_PlayerInSpecialSector runs every tic — slime/nuke/strobe damage,
-        // secret counting, E1M8 exit damage (task 1771).
         {
             let has_special = {
                 let lvl = self.level.as_ref().unwrap();
@@ -152,46 +151,136 @@ impl Engine {
                 self.p_player_in_special_sector(player);
             }
         }
-        if self.players[p].cmd.buttons & BT_USE != 0 && !self.usedown {
-            self.p_use_lines(player);
-            self.usedown = true;
+        // Check for weapon change.
+        // A special event has no other buttons.
+        if self.players[p].cmd.buttons & BT_SPECIAL != 0 {
+            self.players[p].cmd.buttons = 0;
+        }
+        if self.players[p].cmd.buttons & BT_CHANGE != 0 {
+            // The actual changing of the weapon is done when the weapon
+            // psprite can do it (read: not in the middle of an attack).
+            let mut newweapon =
+                ((self.players[p].cmd.buttons & BT_WEAPONMASK) >> BT_WEAPONSHIFT) as i32;
+            if newweapon == info::WP_FIST
+                && self.players[p].weaponowned[info::WP_CHAINSAW as usize] != 0
+                && !(self.players[p].readyweapon == info::WP_CHAINSAW
+                    && self.players[p].powers[info::PW_STRENGTH as usize] != 0)
+            {
+                newweapon = info::WP_CHAINSAW;
+            }
+            if self.gamemode == crate::stubs::MODE_COMMERCIAL
+                && newweapon == info::WP_SHOTGUN
+                && self.players[p].weaponowned[info::WP_SUPERSHOTGUN as usize] != 0
+                && self.players[p].readyweapon != info::WP_SUPERSHOTGUN
+            {
+                newweapon = info::WP_SUPERSHOTGUN;
+            }
+            if self.players[p].weaponowned[newweapon as usize] != 0
+                && newweapon != self.players[p].readyweapon
+            {
+                // Do not go to plasma or BFG in shareware, even if cheated.
+                if (newweapon != info::WP_PLASMA && newweapon != info::WP_BFG)
+                    || self.gamemode != crate::stubs::MODE_SHAREWARE
+                {
+                    self.players[p].pendingweapon = newweapon;
+                }
+            }
+        }
+        // check for use
+        if self.players[p].cmd.buttons & BT_USE != 0 {
+            if !self.usedown {
+                self.p_use_lines(player);
+                self.usedown = true;
+            }
         } else {
             self.usedown = false;
         }
-        // powers tick-down
-        for i in 0..self.players[p].powers.len() {
-            if self.players[p].powers[i] > 0 {
-                self.players[p].powers[i] -= 1;
+        // cycle psprites
+        self.p_move_psprites(player);
+
+        // Counters, time dependend power ups.
+        // Strength counts up to diminish fade.
+        if self.players[p].powers[info::PW_STRENGTH as usize] != 0 {
+            self.players[p].powers[info::PW_STRENGTH as usize] += 1;
+        }
+        if self.players[p].powers[info::PW_INVULNERABILITY as usize] != 0 {
+            self.players[p].powers[info::PW_INVULNERABILITY as usize] -= 1;
+        }
+        if self.players[p].powers[info::PW_INVISIBILITY as usize] != 0 {
+            self.players[p].powers[info::PW_INVISIBILITY as usize] -= 1;
+            if self.players[p].powers[info::PW_INVISIBILITY as usize] == 0 {
+                self.thinkers[mo as usize].flags &= !crate::info::MF_SHADOW;
             }
         }
-        if self.players[p].damagecount > 0 {
+        if self.players[p].powers[info::PW_INFRARED as usize] != 0 {
+            self.players[p].powers[info::PW_INFRARED as usize] -= 1;
+        }
+        if self.players[p].powers[info::PW_IRONFEET as usize] != 0 {
+            self.players[p].powers[info::PW_IRONFEET as usize] -= 1;
+        }
+        if self.players[p].damagecount != 0 {
             self.players[p].damagecount -= 1;
         }
-        if self.players[p].bonuscount > 0 {
+        if self.players[p].bonuscount != 0 {
             self.players[p].bonuscount -= 1;
         }
-        // fixedcolormap
-        if self.players[p].powers[0] > 0 {
-            // invul
-            self.players[p].fixedcolormap = 32;
-        } else if self.players[p].powers[1] > 0 {
-            // infrared
-            self.players[p].fixedcolormap = 1;
+        // Handling colormaps.
+        let inv = self.players[p].powers[info::PW_INVULNERABILITY as usize];
+        let ir = self.players[p].powers[info::PW_INFRARED as usize];
+        self.players[p].fixedcolormap = if inv != 0 {
+            if inv > 4 * 32 || inv & 8 != 0 { INVERSECOLORMAP } else { 0 }
+        } else if ir != 0 {
+            if ir > 4 * 32 || ir & 8 != 0 { 1 } else { 0 }
         } else {
-            self.players[p].fixedcolormap = 0;
-        }
-        self.p_move_psprites(player);
+            0
+        };
     }
 
-    /// `P_DeathThink` (p_user.c), movement-relevant subset.
+    /// `P_DeathThink` (p_user.c:176): fall on your face when dying.
     pub fn p_death_think(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        self.p_move_psprites(player);
+        // fall to the ground
         if self.players[p].viewheight > 6 * FRACUNIT {
             self.players[p].viewheight -= FRACUNIT;
+        }
+        if self.players[p].viewheight < 6 * FRACUNIT {
+            self.players[p].viewheight = 6 * FRACUNIT;
         }
         self.players[p].deltaviewheight = 0;
         self.onground = self.thinkers[mo as usize].z <= self.thinkers[mo as usize].floorz;
         self.p_calc_height(player);
+
+        match self.players[p].attacker {
+            Some(att) if att != mo => {
+                let (mx, my) = (self.thinkers[mo as usize].x, self.thinkers[mo as usize].y);
+                let (ax, ay) = (self.thinkers[att as usize].x, self.thinkers[att as usize].y);
+                let angle = self.r_point_to_angle2(mx, my, ax, ay);
+                let delta = angle.wrapping_sub(self.thinkers[mo as usize].angle as u32);
+                if delta < ANG5 || delta > (ANG5.wrapping_neg()) {
+                    // Looking at killer, so fade damage flash down.
+                    self.thinkers[mo as usize].angle = angle as i32;
+                    if self.players[p].damagecount != 0 {
+                        self.players[p].damagecount -= 1;
+                    }
+                } else if delta < ANG180 {
+                    self.thinkers[mo as usize].angle =
+                        self.thinkers[mo as usize].angle.wrapping_add(ANG5 as i32);
+                } else {
+                    self.thinkers[mo as usize].angle =
+                        self.thinkers[mo as usize].angle.wrapping_sub(ANG5 as i32);
+                }
+            }
+            _ => {
+                if self.players[p].damagecount != 0 {
+                    self.players[p].damagecount -= 1;
+                }
+            }
+        }
+
+        if self.players[p].cmd.buttons & BT_USE != 0 {
+            self.players[p].playerstate = crate::game::PST_REBORN;
+        }
     }
 }

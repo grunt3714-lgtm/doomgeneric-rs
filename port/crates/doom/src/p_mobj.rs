@@ -69,7 +69,7 @@ impl Engine {
             }
             let st = &STATES[state as usize];
             self.thinkers[mobj as usize].state = state;
-            self.thinkers[mobj as usize].tics = st.tics;
+            self.thinkers[mobj as usize].tics = self.state_tics[state as usize];
             let action = st.action;
             if action != Action::NULL {
                 self.p_do_action(mobj, action);
@@ -108,7 +108,7 @@ impl Engine {
         t.lastlook = self.random.p_random() % (MAXPLAYERS as i32);
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
-        t.tics = st.tics;
+        t.tics = self.state_tics[info.spawnstate as usize];
         t.validcount = self.validcount;
         let idx = self.thinkers.len() as u32;
         self.thinkers.push(t);
@@ -335,7 +335,7 @@ impl Engine {
                     (lvl.lines[cl].backsector, lvl.sectors[lvl.lines[cl].backsector.unwrap_or(0)].ceilingpic)
                 };
                 if let Some(b) = back {
-                    if sky == crate::p_map::SKYFLATNUM {
+                    if sky as i32 == self.skyflatnum {
                         self.p_remove_mobj(mobj);
                         *xmove = 0;
                         *ymove = 0;
@@ -529,8 +529,8 @@ impl Engine {
         }
         self.thinkers[th as usize].angle = an;
         let an19 = an >> ANGLETOFINESHIFT;
-        self.thinkers[th as usize].momx = fixed_mul(info.speed, finecosine(an19));
-        self.thinkers[th as usize].momy = fixed_mul(info.speed, finesine(an19));
+        self.thinkers[th as usize].momx = fixed_mul(self.mobj_speed[type_ as usize], finecosine(an19));
+        self.thinkers[th as usize].momy = fixed_mul(self.mobj_speed[type_ as usize], finesine(an19));
         let dist = p_aprox_distance(
             self.thinkers[dest as usize].x.wrapping_sub(self.thinkers[si].x),
             self.thinkers[dest as usize].y.wrapping_sub(self.thinkers[si].y),
@@ -538,7 +538,7 @@ impl Engine {
         // root cause #6: C divides the approximate distance by the missile
         // speed BEFORE the <1 clamp -- without it, momz = dz/raw_aprox and
         // every monster missile flies with the wrong vertical momentum.
-        let dist = dist / info.speed;
+        let dist = dist / self.mobj_speed[type_ as usize];
         let dist = if dist < 1 { 1 } else { dist };
         // C: th->momz = (dest->z - source->z) / dist; -- PLAIN integer
         // division, not fixed-point (root cause #6b: fixed_div saturated to
@@ -571,9 +571,9 @@ impl Engine {
         self.thinkers[th as usize].target = Some(source);
         self.thinkers[th as usize].angle = angle;
         let an19 = angle >> ANGLETOFINESHIFT;
-        self.thinkers[th as usize].momx = fixed_mul(info.speed, finecosine(an19));
-        self.thinkers[th as usize].momy = fixed_mul(info.speed, finesine(an19));
-        self.thinkers[th as usize].momz = fixed_mul(info.speed, slope);
+        self.thinkers[th as usize].momx = fixed_mul(self.mobj_speed[type_ as usize], finecosine(an19));
+        self.thinkers[th as usize].momy = fixed_mul(self.mobj_speed[type_ as usize], finesine(an19));
+        self.thinkers[th as usize].momz = fixed_mul(self.mobj_speed[type_ as usize], slope);
         self.p_check_missile_spawn(th);
         th
     }
@@ -674,9 +674,9 @@ impl Engine {
             return None;
         }
         let bit = match self.gameskill {
-            1 => 1,
-            4 => 4,
-            s => 1i32 << s.saturating_sub(1),
+            0 => 1, // sk_baby
+            4 => 4, // sk_nightmare
+            s => 1i32 << (s - 1),
         };
         if mt.options & bit as i16 == 0 {
             return None;
@@ -694,7 +694,9 @@ impl Engine {
         if self.deathmatch != 0 && MOBJINFO[i as usize].flags & info::MF_NOTDMATCH != 0 {
             return None;
         }
-        if self.nomonsters() && MOBJINFO[i as usize].flags & MF_COUNTKILL != 0 {
+        if self.nomonsters
+            && (i == info::MT_SKULL as i32 || MOBJINFO[i as usize].flags & MF_COUNTKILL != 0)
+        {
             return None;
         }
         let x = (mt.x as i32) << 16;
@@ -787,11 +789,6 @@ impl Engine {
         lvl.sectors[lvl.subsectors[ss].sector.unwrap()].clone()
     }
 
-    /// `nomonsters` cheat/skill flag (g_game.c).
-    pub fn nomonsters(&self) -> bool {
-        self.player_class & 1 != 0 || self.gameskill == 1
-    }
-
     /// `P_Ticker` (p_tick.c:123): think each player, then every thinker
     /// (mobj and specials alike), respawn dropped items, and finally advance
     /// `leveltime`.
@@ -804,6 +801,18 @@ impl Engine {
     /// `is_mobj`/`spec` and skips them, which preserves the relative order
     /// of the live thinkers.
     pub fn p_ticker(&mut self) {
+        // run the tic
+        if self.paused {
+            return;
+        }
+        // pause if in menu and at least one tic has been run
+        if !self.netgame
+            && self.menuactive
+            && !self.demoplayback
+            && self.players[self.consoleplayer as usize].viewz != 1
+        {
+            return;
+        }
         if std::env::var("DOOM1771_PRND").is_ok() {
             eprintln!("PRTTICK total={} leveltime={}", self.random.total, self.leveltime);
         }
