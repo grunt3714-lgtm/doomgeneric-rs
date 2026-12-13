@@ -24,8 +24,11 @@ use crate::tables_math::{
 pub const ML_BLOCKING: i16 = 1;
 pub const ML_BLOCKMONSTERS: i16 = 2;
 pub const ML_TWOSIDED: i16 = 4;
-/// `ML_SOUNDBLOCK` (doomdef.h): sound does not cross this line.
-pub const ML_SOUNDBLOCK: i16 = 8;
+/// `ML_SOUNDBLOCK` (doomdata.h): "Sound rendering: don't let sound cross two
+/// of these." Value 64 — NOT 8 (8 is ML_DONTPEGTOP). A wrong value here makes
+/// P_RecursiveSound treat unrelated lines as sound-blocking and traps the
+/// sound flood (root cause of the doom1 S 411 look->chase divergence).
+pub const ML_SOUNDBLOCK: i16 = 64;
 
 /// `USERANGE` (p_local.h).
 pub const USERANGE: i32 = 64 * FRACUNIT;
