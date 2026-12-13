@@ -387,14 +387,6 @@ impl Engine {
                     if let Some(m) = self.players[p].mo {
                         let mo = m as u32;
                         let sight = self.p_check_sight(actor, mo);
-                        if std::env::var("DOOM1771_LOOK").is_ok() {
-                            eprintln!(
-                                "LK port sight={} mlastlook={} allaround={}",
-                                sight,
-                                self.thinkers[ai].lastlook,
-                                allaround
-                            );
-                        }
                         if sight {
                             let mut skip = false;
                             if !allaround {
@@ -405,13 +397,6 @@ impl Engine {
                                     self.thinkers[mo as usize].y,
                                 )
                                 .wrapping_sub(self.thinkers[ai].angle as u32);
-                                if std::env::var("DOOM1771_LOOK").is_ok() {
-                                    eprintln!(
-                                        "LK port an={} actorangle={}",
-                                        an,
-                                        self.thinkers[ai].angle
-                                    );
-                                }
                                 if an > ANG90 && an < ANG270 {
                                     let dist = p_aprox_distance(
                                         self.thinkers[mo as usize].x
@@ -419,24 +404,11 @@ impl Engine {
                                         self.thinkers[mo as usize].y
                                             .wrapping_sub(self.thinkers[ai].y),
                                     );
-                                    if std::env::var("DOOM1771_LOOK").is_ok() {
-                                        eprintln!(
-                                            "LK port behind dist={} -> {}",
-                                            dist,
-                                            if dist > MELEERANGE { "skip" } else { "react" }
-                                        );
-                                    }
                                     // if real close, react anyway
                                     skip = dist > MELEERANGE;
                                 }
                             }
                             if !skip {
-                                if std::env::var("DOOM1771_LOOK").is_ok() {
-                                    eprintln!(
-                                        "LK port TARGET mlastlook={}",
-                                        self.thinkers[ai].lastlook
-                                    );
-                                }
                                 self.thinkers[ai].target = Some(mo);
                                 return true;
                             }

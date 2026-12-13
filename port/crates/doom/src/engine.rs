@@ -665,17 +665,6 @@ impl Engine {
         // Spawn everything. p_spawn_map_thing derives the level from
         // self.level, so keep it installed and iterate over a copy.
         let things = self.level.as_ref().unwrap().things.clone();
-        if std::env::var("DOOM1771_TH").is_ok() {
-            eprintln!(
-                "THLOAD ep={} map={} commercial={} gamemode={} things={}",
-                episode, map, commercial, self.gamemode, things.len()
-            );
-            if let Some((idx, t)) = things.iter().enumerate().find(|(_, mt)| {
-                !commercial && matches!(mt.type_, 64 | 65 | 66 | 67 | 68 | 69 | 71 | 84 | 88 | 89)
-            }) {
-                eprintln!("THLOAD first-cool idx={} type={}", idx, t.type_);
-            }
-        }
         for mt in &things {
             // P_LoadThings (p_setup.c:349): in a non-commercial game the
             // doom-II-era monsters are not present in the map, and doomgeneric
@@ -689,16 +678,6 @@ impl Engine {
                 break;
             }
             self.p_spawn_map_thing(mt);
-        }
-        if std::env::var("DOOM1771_PRND").is_ok() {
-            eprintln!(
-                "PRTLOAD map={} things={} prnd_total={} lastlook={} ticsr={}",
-                map,
-                things.len(),
-                self.random.total,
-                self.random.lastlook,
-                self.random.ticsr
-            );
         }
         // P_SetupLevel (p_setup.c:827-829): clear the special respawn que,
         // then set up world state (sector/line specials).

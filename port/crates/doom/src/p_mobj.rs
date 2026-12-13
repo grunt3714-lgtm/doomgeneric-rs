@@ -155,22 +155,6 @@ impl Engine {
     /// `P_MobjThinker` (p_mobj.c): the per-tic thing update.
     pub fn p_mobj_thinker(&mut self, mobj: u32) {
         let i = mobj as usize;
-        if std::env::var_os("DOOM1771_ZMT").is_some() {
-            if let Some(_p) = self.thinkers[i].player {
-                eprintln!(
-                    "ZMT lt={} x={} y={} z={} floorz={} momz={} momx={} momy={} sub={:?}",
-                    self.leveltime,
-                    self.thinkers[i].x,
-                    self.thinkers[i].y,
-                    self.thinkers[i].z,
-                    self.thinkers[i].floorz,
-                    self.thinkers[i].momz,
-                    self.thinkers[i].momx,
-                    self.thinkers[i].momy,
-                    self.thinkers[i].subsector
-                );
-            }
-        }
         if self.thinkers[i].momx != 0
             || self.thinkers[i].momy != 0
             || self.thinkers[i].flags & MF_SKULLFLY != 0
@@ -351,22 +335,6 @@ impl Engine {
     /// `P_ZMovement` (p_mobj.c).
     pub fn p_z_movement(&mut self, mobj: u32) {
         let i = mobj as usize;
-        if std::env::var_os("DOOM1771_ZM").is_some() {
-            if let Some(p) = self.thinkers[i].player {
-                let pi = p as usize;
-                eprintln!(
-                    "ZM lt={} x={} y={} z={} floorz={} momz={} vh={} dvh={}",
-                    self.leveltime,
-                    self.thinkers[i].x,
-                    self.thinkers[i].y,
-                    self.thinkers[i].z,
-                    self.thinkers[i].floorz,
-                    self.thinkers[i].momz,
-                    self.players[pi].viewheight,
-                    self.players[pi].deltaviewheight
-                );
-            }
-        }
         if let Some(p) = self.thinkers[i].player {
             let pi = p as usize;
             if self.thinkers[i].z < self.thinkers[i].floorz {
@@ -712,9 +680,6 @@ impl Engine {
             self.thinkers[mobj as usize].tics =
                 1 + self.random.p_random() % self.thinkers[mobj as usize].tics;
         }
-        if std::env::var("DOOM1771_TH2").is_ok() {
-            eprintln!("THSPAWN2 i={} tics={}", i, self.thinkers[mobj as usize].tics);
-        }
         if MOBJINFO[i as usize].flags & MF_COUNTKILL != 0 {
             self.totalkills += 1;
         }
@@ -804,9 +769,6 @@ impl Engine {
     /// `is_mobj`/`spec` and skips them, which preserves the relative order
     /// of the live thinkers.
     pub fn p_ticker(&mut self) {
-        if std::env::var("DOOM1771_PRND").is_ok() {
-            eprintln!("PRTTICK total={} leveltime={}", self.random.total, self.leveltime);
-        }
         // P_Ticker (p_tick.c:123) order: P_PlayerThink (which calls
         // P_CalcHeight, reading `leveltime` for the bob sine), then
         // P_RunThinkers, P_UpdateSpecials, P_RespawnSpecials, and finally
