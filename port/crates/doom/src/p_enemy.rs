@@ -78,6 +78,15 @@ impl Engine {
         if validcount == self.validcount && soundtraversed <= soundblocks + 1 {
             return;
         }
+        // Mark the sector visited BEFORE traversing its lines, mirroring ref
+        // P_RecursiveSound (p_enemy.c). Writing the mark only after the loop lets
+        // a cyclic sector graph recurse forever (the mark is never observed).
+        {
+            let lvl = self.level.as_mut().unwrap();
+            lvl.sectors[sec].validcount = self.validcount;
+            lvl.sectors[sec].soundtraversed = soundblocks + 1;
+            lvl.sectors[sec].soundtarget = self.soundtarget;
+        }
         let lines: Vec<usize> = {
             let lvl = self.level.as_ref().unwrap();
             (0..lvl.lines.len())
@@ -121,10 +130,6 @@ impl Engine {
                 self.p_recursive_sound(other, soundblocks);
             }
         }
-        let lvl = self.level.as_mut().unwrap();
-        lvl.sectors[sec].validcount = self.validcount;
-        lvl.sectors[sec].soundtraversed = soundblocks + 1;
-        lvl.sectors[sec].soundtarget = self.soundtarget;
     }
 
     /// `P_NoiseAlert` (p_enemy.c).
