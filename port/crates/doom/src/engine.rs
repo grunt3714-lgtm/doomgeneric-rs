@@ -568,7 +568,12 @@ impl Engine {
             tmceilingz: 0,
             tmdropoffz: 0,
             ceilingline: None,
-            spechit: Vec::new(),
+            // Ref: `line_t* spechit[MAXSPECIALCROSS]` (p_map.c:85, size 20).
+            // Was `Vec::new()` (len 0), so pit_check_line's
+            // `numspechit < spechit.len()` guard never stored anything while
+            // numspechit still incremented; p_move/p_try_move then indexed an
+            // empty vec and panicked. Size it to MAXSPECIALCROSS like the ref.
+            spechit: vec![0; crate::p_map::MAXSPECIALCROSS],
             numspechit: 0,
             leadx: 0,
             leady: 0,
