@@ -798,12 +798,22 @@ impl Engine {
                 self.p_player_think(i as u32);
             }
         }
-        let order: Vec<u32> = (0..self.thinkers.len() as u32).collect();
-        for t in order {
-            // P_RunThinkers (p_tick.c:95) walks every thinker, mobj and
-            // specials alike; dead ones (function == -1) are freed on their
-            // turn. The port marks removal by clearing is_mobj / spec, so
-            // skipping those here matches.
+        // P_RunThinkers (p_tick.c:94-118) walks the LIVE thinker list from
+        // thinkercap.next to thinkercap, and P_AddThinker (p_tick.c:58-63)
+        // appends at the tail — so a thinker spawned DURING the pass (e.g.
+        // blood/puff from a monster's attack or a projectile exploding inside
+        // P_MobjThinker) is still reached and takes its first physics step in
+        // the same tic. The port must NOT snapshot the thinker count, or such
+        // a spawn would miss its gravity step (blood momz left at 2*FRACUNIT
+        // instead of dropping to 1*FRACUNIT). Iterate with a live bound; new
+        // thinkers are pushed at the end (p_spawn_mobj) so they are visited
+        // exactly once, in insertion order, matching the ref list.
+        let mut t = 0u32;
+        while (t as usize) < self.thinkers.len() {
+            // P_RunThinkers walks every thinker, mobj and specials alike;
+            // dead ones (function == -1) are freed on their turn. The port
+            // marks removal by clearing is_mobj / spec, so skipping those
+            // here matches.
             let is_mobj = self.thinkers[t as usize].is_mobj;
             let spec = self.thinkers[t as usize].spec;
             if is_mobj {
@@ -811,6 +821,7 @@ impl Engine {
             } else if let Some(kind) = spec {
                 self.p_spec_thinker(t, kind);
             }
+            t += 1;
         }
         // P_UpdateSpecials is not ported yet (scrolling walls / active
         // plats / ceilings). P_RespawnSpecials then leveltime++.
