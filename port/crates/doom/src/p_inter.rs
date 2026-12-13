@@ -28,10 +28,10 @@ use crate::tables_math::{finesine, finecosine, point_to_angle2, ANG180, ANGLETOF
 /// `deh_megasphere_health` (deh_misc.h).
 pub const DEH_GREEN_ARMOR_CLASS: i32 = 1;
 pub const DEH_BLUE_ARMOR_CLASS: i32 = 2;
-pub const DEH_MAX_HEALTH: i32 = 100;
+pub const DEH_MAX_HEALTH: i32 = 200;
 pub const DEH_MAX_ARMOR: i32 = 200;
-pub const DEH_SOULSPHERE_HEALTH: i32 = 50;
-pub const DEH_MAX_SOULSPHERE: i32 = 150;
+pub const DEH_SOULSPHERE_HEALTH: i32 = 100;
+pub const DEH_MAX_SOULSPHERE: i32 = 200;
 pub const DEH_MEGASPHERE_HEALTH: i32 = 200;
 /// `deh_bfg_cells_per_shot` (p_pspr.c).
 pub const DEH_BFG_CELLS_PER_SHOT: i32 = 40;
