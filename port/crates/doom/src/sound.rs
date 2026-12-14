@@ -94,7 +94,9 @@ pub struct Channel {
     /// [`S_SFX`] / [`Engine::s_sfx`].
     pub sfxinfo: Option<usize>,
     pub handle: i32,
-    /// `origin` — the mobj id that started the sound, -1 for NULL.
+    /// `origin` — the sound origin id: a thinker (mobj) index, -1 for NULL,
+    /// or a sector `soundorg` encoded as `-2 - sector index` (see the
+    /// `origin_xy` helper in this module).
     pub origin: i32,
 }
 
@@ -518,8 +520,9 @@ impl Engine {
             let origin = self.channels[cnum].origin;
             // If the source is not the viewer, calculate 3D effects.
             if origin != -1 && listener.map(|l| l as i32) != Some(origin) {
+                let (sx, sy) = self.origin_xy(origin);
                 let (vol, sp, audible) =
-                    self.s_adjust_sound_params(listener.unwrap() as usize, origin as usize, volume);
+                    self.s_adjust_sound_params(listener.unwrap() as usize, sx, sy, volume);
                 if !audible {
                     self.s_stop_channel(cnum);
                 } else {
@@ -604,16 +607,41 @@ impl Engine {
         cnum as i32
     }
 
+    /// Resolve a sound `origin` id to a position. This mirrors the C, where
+    /// `S_StartSound` takes a `void *origin` that is either an `mobj_t *`, a
+    /// sector's `degenmobj_t soundorg`, or NULL:
+    /// `origin >= 0` is a thinker (mobj) index; `origin == -1` is NULL
+    /// (callers test for it before calling this); `origin < -1` encodes a
+    /// sector's `soundorg` with `sector index = -2 - origin`. The C casts
+    /// `(mobj_t *)&sector->soundorg` and reads `->x`/`->y`, which is sound
+    /// because `degenmobj_t` and `mobj_t` share the leading `thinker, x, y, z`
+    /// layout — so the soundorg's x/y are exactly what the sound code reads.
+    fn origin_xy(&self, origin: i32) -> (i32, i32) {
+        if origin >= 0 {
+            let t = &self.thinkers[origin as usize];
+            (t.x, t.y)
+        } else {
+            // The live sector data (with soundorg) lives in the loaded Level,
+            // not the state-hash `self.sectors` view.
+            let sec = &self.level.as_ref().unwrap().sectors[(-2 - origin) as usize];
+            (sec.soundorg_x, sec.soundorg_y)
+        }
+    }
+
+    /// Encode a sector's `soundorg` as a sound `origin` id (see the
+    /// `origin_xy` helper in this module).
+    pub fn sector_origin(sector: usize) -> i32 {
+        -2 - sector as i32
+    }
+
     /// `S_AdjustSoundParams(listener, source, &vol, &sep)` (s_sound.c):
     /// distance culling, then the stereo swing and the distance attenuation.
-    fn s_adjust_sound_params(&mut self, listener: usize, source: usize, volume: i32) -> (i32, i32, bool) {
+    /// The source is passed as an already-resolved position `(sx, sy)` because
+    /// the origin may be a sector's `soundorg` rather than a thinker mobj.
+    fn s_adjust_sound_params(&mut self, listener: usize, sx: i32, sy: i32, volume: i32) -> (i32, i32, bool) {
         let (lx, ly, langle) = {
             let l = &self.thinkers[listener];
             (l.x, l.y, l.angle)
-        };
-        let (sx, sy) = {
-            let s = &self.thinkers[source];
-            (s.x, s.y)
         };
         let adx = (lx - sx).abs();
         let ady = (ly - sy).abs();
@@ -667,13 +695,16 @@ impl Engine {
         let mo = self.players[self.consoleplayer as usize].mo;
         let mut sep = NORM_SEP;
         if origin != -1 && mo.map(|m| m as i32) != Some(origin) {
-            let (vol, sp, rc) = self.s_adjust_sound_params(mo.unwrap() as usize, origin as usize, volume);
+            let (sx, sy) = self.origin_xy(origin);
+            let (vol, sp, rc) = self.s_adjust_sound_params(mo.unwrap() as usize, sx, sy, volume);
             volume = vol;
             sep = sp;
             // A sound at the listener's own position is never off-centre.
-            if self.thinkers[origin as usize].x == self.thinkers[mo.unwrap() as usize].x
-                && self.thinkers[origin as usize].y == self.thinkers[mo.unwrap() as usize].y
-            {
+            let (mx, my) = {
+                let m = &self.thinkers[mo.unwrap() as usize];
+                (m.x, m.y)
+            };
+            if sx == mx && sy == my {
                 sep = NORM_SEP;
             }
             if !rc {
