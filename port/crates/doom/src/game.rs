@@ -485,9 +485,14 @@ impl Engine {
                 // AM_Ticker(); HU_Ticker(). ST_Ticker's only hash-relevant
                 // effect is st_randomnumber = M_Random() (st_stuff.c:928),
                 // which advances rndindex; the status bar itself is not
-                // ported. AM/HU tickers use no randomness and touch no
-                // hashed state, so they are elided here.
+                // ported. HU_Ticker uses no randomness and touches no hashed
+                // state, so it is elided. AM_Ticker is NOT elided: while the
+                // arrow-key pan increment m_paninc is set it forces
+                // followplayer = 0 (am_map.c:399 via AM_changeWindowLoc),
+                // which changes whether AM_Responder lets the arrow keys turn
+                // the player — a hashed effect on the player's angle.
                 self.random.m_random();
+                self.am_ticker();
             }
             GS_DEMOSCREEN => self.d_page_ticker(),
             GS_INTERMISSION => self.i_error("G_Ticker: WI_Ticker unimplemented"),
@@ -925,9 +930,10 @@ impl Engine {
     /// max-zoom / follow / grid / mark / clear-mark keys are always consumed;
     /// and every other key hits the final `else` and is NOT consumed. The
     /// toggle (`AM_Stop`) and the follow key are the only state effects — the
-    /// pan / zoom / grid / mark branches mutate automap drawing state
-    /// (`m_paninc`, `mtof_zoommul`, `grid`, ...) that this port does not model
-    /// (no automap renderer) and that the state hash does not read.
+    /// pan keys also set `m_paninc` (AM_Ticker reads it to force
+    /// `followplayer = 0`), and the zoom / grid / mark branches mutate automap
+    /// drawing state (`mtof_zoommul`, `grid`, ...) that this port does not
+    /// model (no automap renderer) and that the state hash does not read.
     pub fn am_responder(&mut self, ev: &Event) -> bool {
         let mut rc = false;
         if !self.automapactive {
@@ -944,9 +950,23 @@ impl Engine {
                 || key == KEY_MAP_SOUTH
             {
                 // Pan keys (the arrow keys). Following the player => let the
-                // event fall through to movement; otherwise pan the automap
-                // (m_paninc — display-only, not ported; consumed).
-                rc = !self.followplayer;
+                // event fall through to movement (rc = false); otherwise set
+                // the pan increment (m_paninc) and consume the key (rc = true).
+                // AM_Ticker later reads m_paninc to force followplayer = 0.
+                if self.followplayer {
+                    rc = false;
+                } else {
+                    if key == KEY_MAP_EAST {
+                        self.am_paninc_x = 4 * FRACUNIT; // FTOM(F_PANINC)
+                    } else if key == KEY_MAP_WEST {
+                        self.am_paninc_x = -(4 * FRACUNIT);
+                    } else if key == KEY_MAP_NORTH {
+                        self.am_paninc_y = 4 * FRACUNIT;
+                    } else if key == KEY_MAP_SOUTH {
+                        self.am_paninc_y = -(4 * FRACUNIT);
+                    }
+                    rc = true;
+                }
             } else if key == KEY_MAP_ZOOMOUT
                 || key == KEY_MAP_ZOOMIN
                 || key == KEY_TAB
@@ -977,8 +997,37 @@ impl Engine {
             // cycling `cheating`); `cheating` is automap-render state the
             // state hash does not read and the cheat's match state is
             // independent of every other cheat — omitted.
+        } else if ev.typ == EV_KEYUP {
+            // AM_Responder's ev_keyup branch (am_map.c:706): never consumed
+            // (rc = false); releasing an arrow key while !followplayer clears
+            // the matching m_paninc component so AM_Ticker stops forcing
+            // followplayer = 0. (The zoom keys reset mtof/ftom_zoommul, which
+            // this port does not model.)
+            rc = false;
+            let key = ev.data1;
+            if (key == KEY_MAP_EAST || key == KEY_MAP_WEST) && !self.followplayer {
+                self.am_paninc_x = 0;
+            } else if (key == KEY_MAP_NORTH || key == KEY_MAP_SOUTH) && !self.followplayer
+            {
+                self.am_paninc_y = 0;
+            }
         }
         rc
+    }
+
+    /// `AM_Ticker` (am_map.c:806), called from G_Ticker's GS_LEVEL branch
+    /// (g_game.c:1010) after ST_Ticker. The C also advances `amclock` and calls
+    /// AM_doFollowPlayer / AM_changeWindowScale (window rendering state this
+    /// port does not model); the only load-bearing effect here is
+    /// AM_changeWindowLoc (am_map.c:395) forcing `followplayer = 0` while the
+    /// arrow-key pan increment `m_paninc` is set.
+    pub fn am_ticker(&mut self) {
+        if !self.automapactive {
+            return;
+        }
+        if self.am_paninc_x != 0 || self.am_paninc_y != 0 {
+            self.followplayer = false;
+        }
     }
 
     /// `AM_Stop` (am_map.c:546). The C also unloads the automap pics and

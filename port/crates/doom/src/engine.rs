@@ -307,6 +307,13 @@ pub struct Engine {
     /// arrow keys pan the map (false) or fall through to player movement
     /// (true), so it changes which keydowns AM_Responder consumes.
     pub followplayer: bool,
+    /// am_map.c's `m_paninc` (am_map.c:262): the automap pan increment set by
+    /// the arrow keys while `!followplayer`. Only its zero/nonzero state is
+    /// load-bearing here — AM_Ticker calls AM_changeWindowLoc while it is set,
+    /// forcing `followplayer = 0` (am_map.c:399). The window offset it also
+    /// updates (m_x/m_y) is rendering state this port does not model.
+    pub am_paninc_x: i32,
+    pub am_paninc_y: i32,
     /// The `st_stuff.c` cheat sequences (cht_CheckCheat match state), the
     /// port's equivalent of the C file-scope `cheatseq_t` globals.
     pub cheat_bank: crate::m_cheat::CheatBank,
@@ -650,6 +657,8 @@ impl Engine {
             automapactive: false,
             am_stopped: false,
             followplayer: true,
+            am_paninc_x: 0,
+            am_paninc_y: 0,
             cheat_bank: crate::m_cheat::CheatBank::new(),
             storedemo: false,
             startloadgame: 0,
