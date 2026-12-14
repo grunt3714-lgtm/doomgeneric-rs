@@ -117,6 +117,9 @@ pub struct CheatBank {
     pub clev: Cheatseq,
     /// `cheat_mypos` = CHEAT("idmypos", 0)
     pub mypos: Cheatseq,
+    /// `cheat_amap` = CHEAT("iddt", 0) — declared in am_map.c:266, not
+    /// st_stuff.c, but checked from AM_Responder like the others.
+    pub amap: Cheatseq,
 }
 
 impl CheatBank {
@@ -142,6 +145,7 @@ impl CheatBank {
             choppers: Cheatseq::new("idchoppers", 0),
             clev: Cheatseq::new("idclev", 2),
             mypos: Cheatseq::new("idmypos", 0),
+            amap: Cheatseq::new("iddt", 0),
         }
     }
 }
@@ -149,5 +153,36 @@ impl CheatBank {
 impl Default for CheatBank {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cheat_amap` = CHEAT("iddt", 0) (am_map.c:266): matches after
+    /// i-d-d-t, resets, and is unaffected by the other sequences' state.
+    #[test]
+    fn amap_sequence_matches_iddt() {
+        let bank = CheatBank::new();
+        let mut amap = bank.amap.clone();
+        assert!(!amap.check(b'i' as i32));
+        assert!(!amap.check(b'd' as i32));
+        assert!(!amap.check(b'd' as i32));
+        assert!(amap.check(b't' as i32));
+        // matched: buffer reset, so a repeated final char does not match
+        assert!(!amap.check(b't' as i32));
+        // a wrong key mid-sequence restarts the match; `check` returns true
+        // only on the final character
+        assert!(!amap.check(b'i' as i32));
+        assert!(!amap.check(b'd' as i32));
+        assert!(!amap.check(b'x' as i32)); // wrong → reset
+        assert!(!amap.check(b'i' as i32));
+        assert!(!amap.check(b'd' as i32));
+        assert!(!amap.check(b'd' as i32));
+        assert!(amap.check(b't' as i32));
+        // the sequence lives in its own bank slot: iddqd is untouched
+        let mut god = bank.god.clone();
+        assert!(!god.check(b't' as i32));
     }
 }

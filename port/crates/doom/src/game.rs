@@ -929,8 +929,8 @@ impl Engine {
     /// keys pan only when NOT following the player; the zoom / toggle /
     /// max-zoom / follow / grid / mark / clear-mark keys are always consumed;
     /// and every other key hits the final `else` and is NOT consumed. The
-    /// toggle (`AM_Stop`) and the follow key are the only state effects — the
-    /// pan keys also set `m_paninc` (AM_Ticker reads it to force
+    /// toggle (`AM_Stop`), the follow key and the `iddt` cheat are the state
+    /// effects — the pan keys also set `m_paninc` (AM_Ticker reads it to force
     /// `followplayer = 0`), and the zoom / grid / mark branches mutate automap
     /// drawing state (`mtof_zoommul`, `grid`, ...) that this port does not
     /// model (no automap renderer) and that the state hash does not read.
@@ -993,10 +993,16 @@ impl Engine {
                 // event falls through to the gamekeydown switch (movement).
                 rc = false;
             }
-            // The C also checks the "iddt" automap cheat here (rc = false +
-            // cycling `cheating`); `cheating` is automap-render state the
-            // state hash does not read and the cheat's match state is
-            // independent of every other cheat — omitted.
+            // The C also checks the "iddt" automap cheat here
+            // (am_map.c:700): every keydown while the map is up feeds the
+            // matcher, and a match forces rc = false (the key is not
+            // consumed, even if the chain above consumed it) and cycles
+            // `cheating`. `cheating` is only read by AM_Drawer (not ported),
+            // so the cycle is the whole effect.
+            if self.deathmatch == 0 && self.cheat_bank.amap.check(key) {
+                rc = false;
+                self.cheating = (self.cheating + 1) % 3;
+            }
         } else if ev.typ == EV_KEYUP {
             // AM_Responder's ev_keyup branch (am_map.c:706): never consumed
             // (rc = false); releasing an arrow key while !followplayer clears

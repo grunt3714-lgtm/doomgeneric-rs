@@ -314,6 +314,12 @@ pub struct Engine {
     /// updates (m_x/m_y) is rendering state this port does not model.
     pub am_paninc_x: i32,
     pub am_paninc_y: i32,
+    /// am_map.c's `cheating` (am_map.c:195, file-scope static): cycled
+    /// `(cheating+1)%3` by the `iddt` cheat (am_map.c:703). The C only reads
+    /// it in AM_Drawer's line/wall rendering (am_map.c:1134-1347), which this
+    /// port does not model, and the state hash does not read it — tracked so
+    /// the cheat's effect exists even though nothing here observes it yet.
+    pub cheating: i32,
     /// The `st_stuff.c` cheat sequences (cht_CheckCheat match state), the
     /// port's equivalent of the C file-scope `cheatseq_t` globals.
     pub cheat_bank: crate::m_cheat::CheatBank,
@@ -659,6 +665,7 @@ impl Engine {
             followplayer: true,
             am_paninc_x: 0,
             am_paninc_y: 0,
+            cheating: 0,
             cheat_bank: crate::m_cheat::CheatBank::new(),
             storedemo: false,
             startloadgame: 0,
