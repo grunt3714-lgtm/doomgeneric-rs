@@ -582,35 +582,43 @@ impl Engine {
 
     // ---- BFG spray ----
 
-    /// `A_BFGSpray` (p_pspr.c).
-    pub fn a_bfg_spray(&mut self, player: u32) {
-        let p = player as usize;
-        let mo = self.players[p].mo.unwrap() as u32;
-        let mut damage = 0;
+    /// `A_BFGSpray` (p_pspr.c:790) -- the BFG ball's `S_BFGLAND3` action.
+    ///
+    /// `mobj` is the BFG **ball**. The C never reads `mo->player` (a missile
+    /// has none); it aims and damages through `mo->target`, the originator of
+    /// the missile (the firing player's mobj), sweeping 40 angles around the
+    /// ball's own `mo->angle`. Each linetarget gets an `MT_EXTRABFG` explosion
+    /// spawned at the *linetarget's* position and takes
+    /// `sum_{j<15} ((P_Random()&7)+1)` damage attributed to `mo->target`.
+    pub fn a_bfg_spray(&mut self, mobj: u32) {
+        let mo = mobj as usize;
         for i in 0..40 {
-            let angle = self.thinkers[mo as usize].angle
-                - ANG90 as i32 / 2
-                + (ANG90 as i32 / 40) * i;
-            let slope = self.p_aim_line_attack(mo, angle, 16 * 64 * FRACUNIT);
-            if self.linetarget.is_some() {
-                let lt = self.linetarget.unwrap() as usize;
-                let x = self.thinkers[mo as usize].x;
-                let y = self.thinkers[mo as usize].y;
-                let z = self.thinkers[lt].z.wrapping_add(self.thinkers[lt].height >> 2);
-                let th = self.p_spawn_mobj(x, y, z, info::MT_EXTRABFG);
-                self.thinkers[th as usize].target = Some(mo);
-                self.thinkers[th as usize].angle = angle;
-                let an = angle >> ANGLETOFINESHIFT;
-                let speed = self.mobj_speed[info::MT_BFG as usize];
-                self.thinkers[th as usize].momx = fixed_mul(speed, finecosine(an));
-                self.thinkers[th as usize].momy = fixed_mul(speed, finesine(an));
-                self.thinkers[th as usize].momz = fixed_mul(speed, slope);
-                self.p_check_missile_spawn(th);
-                damage += 15 * (self.random.p_random() & 7) + 1;
+            // an = mo->angle - ANG90/2 + ANG90/40*i  (angle_t is u32, wrapping)
+            let an = (self.thinkers[mo].angle as u32)
+                .wrapping_sub(ANG90 / 2)
+                .wrapping_add((ANG90 / 40) * (i as u32)) as i32;
+            // C: P_AimLineAttack (mo->target, an, 16*64*FRACUNIT);
+            let originator = self.thinkers[mo].target;
+            if let Some(t) = originator {
+                self.p_aim_line_attack(t, an, 16 * 64 * FRACUNIT);
+                // C: if (!linetarget) continue;
+                if let Some(lt) = self.linetarget {
+                    let lti = lt as usize;
+                    // C: P_SpawnMobj (linetarget->x, linetarget->y,
+                    //     linetarget->z + (linetarget->height>>2), MT_EXTRABFG);
+                    let x = self.thinkers[lti].x;
+                    let y = self.thinkers[lti].y;
+                    let z = self.thinkers[lti].z.wrapping_add(self.thinkers[lti].height >> 2);
+                    self.p_spawn_mobj(x, y, z, info::MT_EXTRABFG);
+                    // C: damage = 0; for (j=0;j<15;j++) damage += (P_Random()&7)+1;
+                    let mut damage = 0;
+                    for _ in 0..15 {
+                        damage += (self.random.p_random() & 7) + 1;
+                    }
+                    // C: P_DamageMobj (linetarget, mo->target, mo->target, damage);
+                    self.p_damage_mobj(lt, originator, originator, damage);
+                }
             }
-        }
-        if let Some(lt) = self.linetarget {
-            self.p_damage_mobj(lt, Some(mo), Some(mo), damage);
         }
     }
 

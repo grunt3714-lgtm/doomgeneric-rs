@@ -1600,10 +1600,11 @@ impl Engine {
                 let p = self.thinkers[mobj as usize].player.unwrap();
                 self.a_fire_cgun(p);
             }
-            Action::A_BFGSpray => {
-                let p = self.thinkers[mobj as usize].player.unwrap();
-                self.a_bfg_spray(p);
-            }
+            // A_BFGSpray is the BFG ball's S_BFGLAND3 action. The C passes the
+            // BALL mobj: A_BFGSpray reads mo->target (the missile's originator),
+            // never mo->player -- a missile has no .player, so the old
+            // .player.unwrap() panicked here whenever a BFG ball landed.
+            Action::A_BFGSpray => self.a_bfg_spray(mobj),
             Action::A_BFGsound => {
                 let p = self.thinkers[mobj as usize].player.unwrap();
                 self.a_bfg_sound(p);
