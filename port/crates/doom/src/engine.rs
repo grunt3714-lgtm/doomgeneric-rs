@@ -825,6 +825,17 @@ impl Engine {
         // sector_thinglist: one i32 per sector, -1 = NULL.
         self.sector_thinglist = vec![-1i32; lvl.sectors.len()];
         self.level = Some(lvl);
+        // The C's global `numsectors` / `sectors` ARE the live map and are
+        // updated by P_LoadSectors the moment the new map is loaded, so any
+        // code that runs later in the same tic (P_CheckSight indexes
+        // rejectmatrix with `s1*numsectors+s2`) sees the new count. The port
+        // mirrors those globals in Engine::numsectors / Engine::sectors, but
+        // sync_sector_state only runs once per frame AFTER the tics — so right
+        // after a level change (idclev) they would still hold the PREVIOUS
+        // level's count for the rest of the tic, and P_CheckSight would index
+        // the new (smaller) rejectmatrix with the old (larger) numsectors and
+        // run off the end. Refresh the mirror now, at load time, like the C.
+        self.sync_sector_state();
         // Spawn everything. p_spawn_map_thing derives the level from
         // self.level, so keep it installed and iterate over a copy.
         let things = self.level.as_ref().unwrap().things.clone();
