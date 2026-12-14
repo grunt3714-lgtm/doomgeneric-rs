@@ -403,22 +403,25 @@ impl Engine {
         self.mus_playing = Some(idx);
     }
 
-    /// `I_RegisterSong` (i_sound.c): the module's RegisterSong, or 0.
+    /// `I_RegisterSong` (i_sound.c): the module's RegisterSong, or 0. The C
+    /// guards on `music_module != NULL` before touching it (i_sound.c:348), so
+    /// check the flag first — a platform-less engine (unit tests) must not
+    /// trip the `plat!` expect when music is off.
     pub fn i_register_song(&mut self, data: &[u8]) -> usize {
-        let plat = crate::plat!(self);
-        if self.music_module {
-            plat.music_register_song(data)
-        } else {
-            0
+        if !self.music_module {
+            return 0;
         }
+        let plat = crate::plat!(self);
+        plat.music_register_song(data)
     }
 
-    /// `I_PlaySong` (i_sound.c).
+    /// `I_PlaySong` (i_sound.c). Guard on the module flag first (i_sound.c:368).
     pub fn i_play_song(&mut self, handle: usize, looping: bool) {
-        let plat = crate::plat!(self);
-        if self.music_module {
-            plat.music_play_song(handle, looping);
+        if !self.music_module {
+            return;
         }
+        let plat = crate::plat!(self);
+        plat.music_play_song(handle, looping);
     }
 
     /// `S_StopMusic` (s_sound.c): resume-if-paused, stop, unregister,

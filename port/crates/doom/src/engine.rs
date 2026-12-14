@@ -763,9 +763,13 @@ impl Engine {
     /// spawn every map thing. Returns the loaded [`Level`].
     pub fn load_level(&mut self, episode: i32, map: i32, commercial: bool) {
         self.gamemap = map;
+        self.gameepisode = episode;
         // S_Start (p_setup.c:767): stop all sounds + change to the level's
         // music before the map is loaded ("Make sure all sounds are stopped
-        // before Z_FreeTags"). gamemap must be set first; S_Start reads it.
+        // before Z_FreeTags"). gameepisode/gamemap must be set first; S_Start
+        // reads them to select the level's music. The real game flow sets these
+        // globals before calling in (g_game.c:1838), so this is a no-op there;
+        // it keeps load_level self-contained for direct callers (tests).
         self.s_start();
         let lvl = crate::p_setup::Level::load(&mut self.wads, episode, map, commercial);
         // blocklinks: one i32 per blockmap cell, -1 = NULL.
