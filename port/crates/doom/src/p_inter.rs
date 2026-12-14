@@ -644,7 +644,7 @@ impl Engine {
             self.p_drop_weapon(tp);
             if tp as i32 == self.consoleplayer && self.automapactive {
                 // Don't die in the automap: switch view prior to dying.
-                // AM_Stop is task 1771.
+                self.am_stop();
             }
         }
         let info = &MOBJINFO[type_ as usize];
