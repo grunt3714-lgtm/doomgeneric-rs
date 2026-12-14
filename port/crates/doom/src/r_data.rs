@@ -164,8 +164,19 @@ fn patch_column_ofs(data: &[u8], col: i32) -> i32 {
     long(data, 8 + col as usize * 4)
 }
 
+/// `strncasecmp(texture->name, name, 8)` (r_data.c): case-insensitive over
+/// the 8 bytes, stopping at the first NUL in either string — where C's
+/// strncasecmp compares them and requires agreement.
 fn name_eq(a: &[u8; 8], b: &[u8; 8]) -> bool {
-    a == b
+    for i in 0..8 {
+        if a[i] == 0 || b[i] == 0 {
+            return a[i] == b[i];
+        }
+        if a[i].to_ascii_lowercase() != b[i].to_ascii_lowercase() {
+            return false;
+        }
+    }
+    true
 }
 
 fn name_str(n: &[u8; 8]) -> String {
@@ -248,6 +259,10 @@ impl Engine {
             let count = long(&data, 0);
             for k in 0..count.max(0) as usize {
                 let off = long(&data, 4 + k * 4) as usize;
+                // r_data.c: `offset > maxoff` (the lump length) is a bad directory.
+                if off > data.len() {
+                    crate::engine::i_error("R_InitTextures: bad texture directory");
+                }
                 // maptexture_t (packed): name[8]@0, masked int@8, width@12,
                 // height@14, obsolete int@16, patchcount short@20, patches@22.
                 let mut name = [0u8; 8];
@@ -306,11 +321,14 @@ impl Engine {
 
         for i in 0..nt {
             let w = self.rd.textures[i].width;
-            let mut m = 1i32;
-            while m < w {
-                m <<= 1;
+            // r_data.c: j = 1; while (j*2 <= width) j <<= 1; mask = j-1.
+            // (Not "smallest power of two >= width": for width 72 the C mask
+            // is 63, and the port must reproduce that, quirk and all.)
+            let mut j = 1i32;
+            while j * 2 <= w {
+                j <<= 1;
             }
-            self.rd.texturewidthmask[i] = m - 1;
+            self.rd.texturewidthmask[i] = j - 1;
             self.rd.textureheight[i] = self.rd.textures[i].height << 16;
             self.rd.texturetranslation[i] = i as i16;
             self.rd.texturecolumnlump[i] = vec![0; w.max(0) as usize];
@@ -322,13 +340,23 @@ impl Engine {
         }
     }
 
-    /// `GenerateTextureHashTable` (r_data.c).
+    /// `GenerateTextureHashTable` (r_data.c). The C APPENDS each texture to
+    /// the end of its hash chain — its comment is explicit: with duplicate
+    /// names the first entry in the array must win, so new entries go last.
     fn r_generate_texture_hash_table(&mut self) {
         let n = self.rd.numtextures.max(0) as usize;
         for i in 0..n {
             let h = (Wads::lump_name_hash(&self.rd.textures[i].name) % n.max(1) as u32) as usize;
-            self.rd.textures[i].next = self.rd.textures_hashtable[h];
-            self.rd.textures_hashtable[h] = Some(i);
+            self.rd.textures[i].next = None;
+            match self.rd.textures_hashtable[h] {
+                None => self.rd.textures_hashtable[h] = Some(i),
+                Some(mut cur) => {
+                    while let Some(nx) = self.rd.textures[cur].next {
+                        cur = nx;
+                    }
+                    self.rd.textures[cur].next = Some(i);
+                }
+            }
         }
     }
 
@@ -367,6 +395,10 @@ impl Engine {
             if patchcount[x] > 1 {
                 collump[x] = -1;
                 colofs[x] = self.rd.texturecompositesize[ti] as u16;
+                // r_data.c: the composite must stay under 64k.
+                if self.rd.texturecompositesize[ti] > 0x10000 - self.rd.textures[ti].height {
+                    crate::engine::i_error(&format!("R_GenerateLookup: texture {} is >64k", texnum));
+                }
                 self.rd.texturecompositesize[ti] += self.rd.textures[ti].height;
             }
         }
@@ -503,6 +535,10 @@ impl Engine {
     /// is skipped (the port has no spritedef table yet) and the flat/texture
     /// walks are kept for parity.
     pub fn r_precache_level(&mut self, lvl: &Level) {
+        // r_data.c: precaching is skipped entirely during demo playback.
+        if self.demoplayback {
+            return;
+        }
         for s in &lvl.sectors {
             let fi = self.rd.firstflat + s.floorpic as usize;
             self.wads.cache_lump_num(fi, PU_STATIC);
