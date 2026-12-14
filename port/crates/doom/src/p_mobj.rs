@@ -49,10 +49,13 @@ pub const ONCEILINGZ: i32 = i32::MAX;
 pub const ITEMQUESIZE: i32 = 128;
 /// `MELEERANGE` (p_local.h).
 pub const MELEERANGE: i32 = 64 * FRACUNIT;
-/// `CF_NOMOMENTUM` / `CF_NOCLIP` / `CF_GODMODE` (d_player.h:66).
-pub const CF_NOMOMENTUM: i32 = 32;
-pub const CF_NOCLIP: i32 = 8;
+/// `cheat_t` (d_player.h:64-71): the player `cheats` flags. The enum is
+/// NOCLIP=1, GODMODE=2, NOMOMENTUM=4 — these feed the state hash directly,
+/// so the values must match the C exactly (idclip toggles CF_NOCLIP and the
+/// hash then reads `cheats`).
+pub const CF_NOCLIP: i32 = 1;
 pub const CF_GODMODE: i32 = 2;
+pub const CF_NOMOMENTUM: i32 = 4;
 /// `MF_TRANSSHIFT` re-exported for the player colour shift.
 pub const MF_TRANSSHIFT: i32 = info::MF_TRANSSHIFT;
 
