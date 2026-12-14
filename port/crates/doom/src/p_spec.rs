@@ -385,7 +385,7 @@ const MAX_ADJOINING_SECTORS: usize = 20;
 
 /// Every use-line special C handles (p_switch.c:265-648) that the port has
 /// not implemented yet. Printing these is instrumentation, not behavior.
-const USE_UNIMPL: &[i32] = &[7, 9, 18, 23, 41, 43, 45, 49, 51, 55, 60, 64, 65, 69, 70, 71, 101, 102, 127, 131, 132, 140];
+const USE_UNIMPL: &[i32] = &[7, 9, 41, 43, 49, 51, 127];
 
 /// Every cross-line special C handles (p_spec.c:549-965) that the port has
 /// not implemented yet.
@@ -841,6 +841,96 @@ impl Engine {
             133 | 135 | 137 => {
                 // BlzOpenDoor BLUE / RED / YELLOW (switches)
                 if self.ev_do_locked_door(line, VLD_BLAZE_OPEN, thing) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            18 => {
+                // Raise Floor to next highest floor
+                if self.ev_do_floor(line, RAISE_FLOOR_TO_NEAREST) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            23 => {
+                // Lower Floor to Lowest
+                if self.ev_do_floor(line, LOWER_FLOOR_TO_LOWEST) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            45 => {
+                // Lower Floor to Surrounding floor height
+                if self.ev_do_floor(line, LOWER_FLOOR) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            55 => {
+                // Raise Floor Crush
+                if self.ev_do_floor(line, RAISE_FLOOR_CRUSH) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            60 => {
+                // Lower Floor to Lowest (button)
+                if self.ev_do_floor(line, LOWER_FLOOR_TO_LOWEST) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            64 => {
+                // Raise Floor to ceiling
+                if self.ev_do_floor(line, RAISE_FLOOR) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            65 => {
+                // Raise Floor Crush (button)
+                if self.ev_do_floor(line, RAISE_FLOOR_CRUSH) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            69 => {
+                // Raise Floor to next highest floor (button)
+                if self.ev_do_floor(line, RAISE_FLOOR_TO_NEAREST) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            70 => {
+                // Turbo Lower Floor (button)
+                if self.ev_do_floor(line, TURBO_LOWER) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            71 => {
+                // Turbo Lower Floor
+                if self.ev_do_floor(line, TURBO_LOWER) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            101 => {
+                // Raise Floor
+                if self.ev_do_floor(line, RAISE_FLOOR) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            102 => {
+                // Lower Floor to Surrounding floor height
+                if self.ev_do_floor(line, LOWER_FLOOR) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            131 => {
+                // Raise Floor Turbo
+                if self.ev_do_floor(line, RAISE_FLOOR_TURBO) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            132 => {
+                // Raise Floor Turbo (button)
+                if self.ev_do_floor(line, RAISE_FLOOR_TURBO) {
+                    self.p_change_switch_texture(line, true);
+                }
+            }
+            140 => {
+                // Raise Floor 512
+                if self.ev_do_floor(line, RAISE_FLOOR_512) {
                     self.p_change_switch_texture(line, false);
                 }
             }
