@@ -784,6 +784,22 @@ impl Engine {
     pub fn load_level(&mut self, episode: i32, map: i32, commercial: bool) {
         self.gamemap = map;
         self.gameepisode = episode;
+        // P_SetupLevel (p_setup.c:757-765): reset the per-level totals and the
+        // per-player kill / item / secret counts, and the console player's
+        // initial point of view height. A level change (e.g. the idclev cheat)
+        // must clear these exactly as the C does before it loads the new map;
+        // leveltime (p_setup.c:786) restarts with the map too (gametic keeps
+        // running, leveltime does not). All of these feed the state hash.
+        self.totalkills = 0;
+        self.totalitems = 0;
+        self.totalsecret = 0;
+        for i in 0..MAXPLAYERS {
+            self.players[i].killcount = 0;
+            self.players[i].secretcount = 0;
+            self.players[i].itemcount = 0;
+        }
+        self.players[self.consoleplayer as usize].viewz = 1;
+        self.leveltime = 0;
         // S_Start (p_setup.c:767): stop all sounds + change to the level's
         // music before the map is loaded ("Make sure all sounds are stopped
         // before Z_FreeTags"). gameepisode/gamemap must be set first; S_Start
@@ -791,6 +807,17 @@ impl Engine {
         // globals before calling in (g_game.c:1838), so this is a no-op there;
         // it keeps load_level self-contained for direct callers (tests).
         self.s_start();
+        // P_InitThinkers (p_tick.c:46), called from P_SetupLevel
+        // (p_setup.c:769) right after S_Start / Z_FreeTags and before the map
+        // is loaded: reset the thinker list so that NOTHING from the previous
+        // level survives into the new one. The C re-initialises the thinkercap
+        // linked list; the port's thinker list is a Vec. Without this, a level
+        // change (e.g. the idclev cheat, which is gated on !netgame only and so
+        // fires even on nightmare) leaves the old level's specials thinkers
+        // alive: their spec_sector / subsector sector indices refer to the old
+        // level's arrays and run out of bounds on the new one (t_glow
+        // sectors[381] on a 380-sector map, P_CheckSight rejectmatrix OOB).
+        self.thinkers.clear();
         let lvl = crate::p_setup::Level::load(&mut self.wads, episode, map, commercial);
         // blocklinks: one i32 per blockmap cell, -1 = NULL.
         let cells = (lvl.blockmap.width * lvl.blockmap.height) as usize;
