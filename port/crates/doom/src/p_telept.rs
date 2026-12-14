@@ -69,15 +69,18 @@ impl Engine {
                 let vh = self.players[p as usize].viewheight;
                 self.players[p as usize].viewz = z + vh;
             }
-            // sfx_telept at the old position — elided (no port sound path).
-            let _ = self.p_spawn_mobj(oldx, oldy, oldz, info::MT_TFOG);
+            // spawn teleport fog at source, play sfx_telept at it
+            let fog = self.p_spawn_mobj(oldx, oldy, oldz, info::MT_TFOG);
+            self.s_start_sound(fog as i32, info::sfx_telept);
             let an = mang >> ANGLETOFINESHIFT;
-            let _ = self.p_spawn_mobj(
+            // spawn teleport fog at destination, play sfx_telept at it
+            let fog = self.p_spawn_mobj(
                 mx.wrapping_add(20 * finecosine(an)),
                 my.wrapping_add(20 * finesine(an)),
                 z,
                 info::MT_TFOG,
             );
+            self.s_start_sound(fog as i32, info::sfx_telept);
             if self.thinkers[th].player.is_some() {
                 self.thinkers[th].reactiontime = 18;
             }

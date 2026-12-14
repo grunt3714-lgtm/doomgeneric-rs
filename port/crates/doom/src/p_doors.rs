@@ -27,7 +27,7 @@
 
 use crate::engine::Engine;
 use crate::game::{Thinker, TICRATE};
-use crate::info::{self, sfx_bdcls, sfx_bdopn, sfx_dorcls, sfx_doropn, sfx_oof};
+use crate::info::{sfx_bdcls, sfx_bdopn, sfx_dorcls, sfx_doropn, sfx_oof};
 use crate::p_inter::{
     IT_BLUESKULL, IT_BLUECARD, IT_REDSKULL, IT_REDCARD, IT_YELLOWSKULL, IT_YELLOWCARD,
 };

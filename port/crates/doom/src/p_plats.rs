@@ -20,6 +20,7 @@
 
 use crate::engine::Engine;
 use crate::game::{Thinker, TICRATE};
+use crate::info::{sfx_pstart, sfx_pstop, sfx_stnmov};
 use crate::p_setup::FRACUNIT;
 // The floor finders (p_find_lowest/highest/next_highest_floor,
 // p_find_sector_from_line_tag) are Engine methods in p_spec.rs — called via
@@ -240,7 +241,7 @@ impl Engine {
                     let lvl = self.level.as_mut().unwrap();
                     lvl.sectors[secnum].floorpic = fpic;
                     lvl.sectors[secnum].special = 0;
-                    // C: S_StartSound(&sec->soundorg, sfx_stnmov) — elided.
+                    self.s_start_sound(Self::sector_origin(secnum), sfx_stnmov);
                 }
                 PLAT_RAISECHANGE => {
                     let side_sec = {
@@ -258,7 +259,7 @@ impl Engine {
                     t.plat_wait = 0;
                     t.plat_status = PLAT_UP;
                     self.level.as_mut().unwrap().sectors[secnum].floorpic = fpic;
-                    // C: S_StartSound(&sec->soundorg, sfx_stnmov) — elided.
+                    self.s_start_sound(Self::sector_origin(secnum), sfx_stnmov);
                 }
                 PLAT_DWUS | PLAT_BLAZE => {
                     t.plat_speed = if plat_type == PLAT_DWUS {
@@ -272,7 +273,7 @@ impl Engine {
                     t.plat_high = fh;
                     t.plat_wait = TICRATE * PLATWAIT;
                     t.plat_status = PLAT_DOWN;
-                    // C: S_StartSound(&sec->soundorg, sfx_pstart) — elided.
+                    self.s_start_sound(Self::sector_origin(secnum), sfx_pstart);
                 }
                 PLAT_PERPETUAL => {
                     t.plat_speed = PLATSPEED;
@@ -286,7 +287,7 @@ impl Engine {
                     // perpetual plat starts up or down at random, and the
                     // random consumption is part of the demo hash.
                     t.plat_status = self.random.p_random() & 1;
-                    // C: S_StartSound(&sec->soundorg, sfx_pstart) — elided.
+                    self.s_start_sound(Self::sector_origin(secnum), sfx_pstart);
                 }
                 _ => {}
             }
@@ -329,16 +330,16 @@ impl Engine {
                 if (plat_type == PLAT_RAISECHANGE || plat_type == PLAT_RAISENEAREST)
                     && self.leveltime & 7 == 0
                 {
-                    // C: S_StartSound(sfx_stnmov) — elided.
+                    self.s_start_sound(Self::sector_origin(sector), sfx_stnmov);
                 }
                 if res == RES_CRUSHED && !crush {
                     self.thinkers[ti].plat_count = wait;
                     self.thinkers[ti].plat_status = PLAT_DOWN;
-                    // C: S_StartSound(sfx_pstart) — elided.
+                    self.s_start_sound(Self::sector_origin(sector), sfx_pstart);
                 } else if res == RES_PASTDEST {
                     self.thinkers[ti].plat_count = wait;
                     self.thinkers[ti].plat_status = PLAT_WAITING;
-                    // C: S_StartSound(sfx_pstop) — elided.
+                    self.s_start_sound(Self::sector_origin(sector), sfx_pstop);
                     match plat_type {
                         PLAT_BLAZE | PLAT_DWUS | PLAT_RAISECHANGE | PLAT_RAISENEAREST => {
                             self.p_remove_active_plat(i);
@@ -352,7 +353,7 @@ impl Engine {
                 if res == RES_PASTDEST {
                     self.thinkers[ti].plat_count = wait;
                     self.thinkers[ti].plat_status = PLAT_WAITING;
-                    // C: S_StartSound(sfx_pstop) — elided.
+                    self.s_start_sound(Self::sector_origin(sector), sfx_pstop);
                 }
             }
             PLAT_WAITING => {
@@ -363,7 +364,7 @@ impl Engine {
                             .floorheight;
                     self.thinkers[ti].plat_status =
                         if fh == low { PLAT_UP } else { PLAT_DOWN };
-                    // C: S_StartSound(sfx_pstart) — elided.
+                    self.s_start_sound(Self::sector_origin(sector), sfx_pstart);
                 }
                 // C falls through to `case in_stasis: break;` — nothing more.
             }
