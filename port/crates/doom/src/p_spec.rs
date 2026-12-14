@@ -1,6 +1,6 @@
 //! The specials system (`p_spec.c`, `p_lights.c`, `p_switch.c`, `p_doors.c`,
-//! `p_floor.c`): sector/line specials and the thinkers they spawn (lights;
-//! doors; plats; floors; ceilings to follow).
+//! `p_floor.c`, `p_ceilng.c`): sector/line specials and the thinkers they
+//! spawn (lights; doors; plats; floors; ceilings).
 //!
 //! Door thinkers (`SPEC_DOOR`, `p_doors.rs`) cover C's whole door system:
 //! `EV_DoDoor` (cross-line 2/3/4/16/75/76/86/90/105-110 and the use-line
@@ -15,6 +15,11 @@
 //! `T_MoveFloor` and the pure-floor cross cases 19/36/37/38/56/58/59/119/130
 //! and shoot 24; `raiseToTexture` (cross 30/34/96) stays unimplemented
 //! until the `textureheight[]` table is ported.
+//!
+//! Ceiling thinkers (`SPEC_CEILING`, `p_ceil.rs`) cover `EV_DoCeiling` /
+//! `T_MoveCeiling` and the ceiling cross cases 6/25/40/44/72/73/74/77/141
+//! and use cases 41/43/49; `EV_BuildStairs` (cross 5/8, use 127) stays
+//! unimplemented.
 //!
 //! `P_SpawnSpecials` runs right after the thing loop in `P_SetupLevel`
 //! (`p_setup.c:827-829`, after the ique reset): it walks every sector whose
@@ -31,6 +36,10 @@
 use crate::engine::Engine;
 use crate::game::Thinker;
 use crate::info;
+use crate::p_ceil::{
+    CRUSH_AND_RAISE, FAST_CRUSH_AND_RAISE, LOWER_AND_CRUSH, LOWER_TO_FLOOR, RAISE_TO_HIGHEST,
+    SILENT_CRUSH_AND_RAISE,
+};
 use crate::p_map::ML_SECRET;
 use crate::p_plats::{
     PLAT_BLAZE, PLAT_DWUS, PLAT_PERPETUAL, PLAT_RAISECHANGE, PLAT_RAISENEAREST,
@@ -62,6 +71,10 @@ pub const VLD_BLAZE_CLOSE: i32 = 7;
 /// Floor thinkers (task 1771, `p_floor.rs`): the floor data lives in the
 /// Thinker's `floor_*` fields; `t_move_floor` is the think function.
 pub const SPEC_FLOOR: i32 = 7;
+
+/// Ceiling thinkers (`p_ceil.rs`, p_ceilng.c): the ceiling data lives in
+/// the Thinker's `ceil_*` fields; `t_move_ceiling` is the think function.
+pub const SPEC_CEILING: i32 = 8;
 
 /// `floor_e` (p_spec.h): `floor->type` values.
 pub const LOWER_FLOOR: i32 = 0;
@@ -177,8 +190,8 @@ impl Engine {
             }
         }
 
-        // activeceilings/activeplats/buttonlist init lands with the
-        // doors/plats/floors/ceilings port.
+        // activeplats/activeceilings init in Engine::new; buttonlist init
+        // lands with the remaining specials work.
     }
 
     /// `P_SpawnLightFlash` (`p_lights.c:117`): flickering lights (sector
@@ -360,6 +373,7 @@ impl Engine {
             SPEC_PLAT => self.t_plat_raise(i),
             SPEC_DOOR => self.t_vertical_door(i),
             SPEC_FLOOR => self.t_move_floor(i),
+            SPEC_CEILING => self.t_move_ceiling(i),
             _ => {}
         }
     }
@@ -385,11 +399,11 @@ const MAX_ADJOINING_SECTORS: usize = 20;
 
 /// Every use-line special C handles (p_switch.c:265-648) that the port has
 /// not implemented yet. Printing these is instrumentation, not behavior.
-const USE_UNIMPL: &[i32] = &[7, 9, 41, 43, 49, 51, 127];
+const USE_UNIMPL: &[i32] = &[7, 9, 51, 127];
 
 /// Every cross-line special C handles (p_spec.c:549-965) that the port has
 /// not implemented yet.
-const CROSS_UNIMPL: &[i32] = &[5, 6, 8, 25, 30, 34, 40, 44, 57, 64, 72, 73, 74, 77, 79, 96, 100, 104, 121, 124, 141];
+const CROSS_UNIMPL: &[i32] = &[8, 30, 34, 57, 64, 79, 96, 100, 104, 121, 124];
 
 impl Engine {
     /// Instrumented stub: C handles this special, the port does not yet.
@@ -590,6 +604,55 @@ impl Engine {
                 // Raise Floor Turbo
                 self.ev_do_floor(linenum, RAISE_FLOOR_TURBO);
                 self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            // ---- floors (p_floor.c) ----
+            5 => {
+                // Raise Floor (p_spec.c:571)
+                self.ev_do_floor(linenum, RAISE_FLOOR);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            // ---- ceilings (p_ceil.rs) — ported (bodies p_spec.c:549-965) ----
+            6 => {
+                // Fast Ceiling Crush & Raise
+                self.ev_do_ceiling(linenum, FAST_CRUSH_AND_RAISE);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            25 => {
+                // Ceiling Crush and Raise
+                self.ev_do_ceiling(linenum, CRUSH_AND_RAISE);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            40 => {
+                // RaiseCeilingLowerFloor
+                self.ev_do_ceiling(linenum, RAISE_TO_HIGHEST);
+                self.ev_do_floor(linenum, LOWER_FLOOR_TO_LOWEST);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            44 => {
+                // Ceiling Crush
+                self.ev_do_ceiling(linenum, LOWER_AND_CRUSH);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            141 => {
+                // Silent Ceiling Crush & Raise
+                self.ev_do_ceiling(linenum, SILENT_CRUSH_AND_RAISE);
+                self.level.as_mut().unwrap().lines[linenum].special = 0;
+            }
+            72 => {
+                // Ceiling Crush (retrigger)
+                self.ev_do_ceiling(linenum, LOWER_AND_CRUSH);
+            }
+            73 => {
+                // Ceiling Crush and Raise (retrigger)
+                self.ev_do_ceiling(linenum, CRUSH_AND_RAISE);
+            }
+            74 => {
+                // Ceiling Crush Stop (retrigger)
+                self.ev_ceiling_crush_stop(linenum);
+            }
+            77 => {
+                // Fast Ceiling Crush & Raise (retrigger)
+                self.ev_do_ceiling(linenum, FAST_CRUSH_AND_RAISE);
             }
             // ---- teleports (p_telept.rs) — ported (bodies p_spec.c:664-950) ----
             39 => {
@@ -932,6 +995,25 @@ impl Engine {
                 // Raise Floor 512
                 if self.ev_do_floor(line, RAISE_FLOOR_512) {
                     self.p_change_switch_texture(line, false);
+                }
+            }
+            // ---- ceilings (p_ceil.rs) — ported (bodies p_switch.c:401-518) ----
+            41 => {
+                // Lower Ceiling to Floor
+                if self.ev_do_ceiling(line, LOWER_TO_FLOOR) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            49 => {
+                // Ceiling Crush And Raise
+                if self.ev_do_ceiling(line, CRUSH_AND_RAISE) {
+                    self.p_change_switch_texture(line, false);
+                }
+            }
+            43 => {
+                // Lower Ceiling to Floor (button)
+                if self.ev_do_ceiling(line, LOWER_TO_FLOOR) {
+                    self.p_change_switch_texture(line, true);
                 }
             }
             // ---- C handles, the port has not yet ----

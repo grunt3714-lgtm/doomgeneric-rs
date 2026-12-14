@@ -350,6 +350,26 @@ pub struct Thinker {
     pub floor_destheight: i32,
     /// `floor->speed` (fixed per tic; FLOORSPEED or FLOORSPEED*4).
     pub floor_speed: i32,
+
+    // ---- ceiling thinker (p_ceilng.c) ----
+    /// `ceiling->sector`: the sector whose ceiling this thinker moves.
+    pub ceil_sector: Option<usize>,
+    /// `ceiling->type`: CEIL_* (`ceiling_e`, p_spec.h).
+    pub ceil_type: i32,
+    /// `ceiling->bottomheight`: the down destination.
+    pub ceil_bottomheight: i32,
+    /// `ceiling->topheight`: the up destination.
+    pub ceil_topheight: i32,
+    /// `ceiling->speed` (fixed per tic; CEILSPEED or CEILSPEED*2).
+    pub ceil_speed: i32,
+    /// `ceiling->crush`.
+    pub ceil_crush: bool,
+    /// `ceiling->direction`: 1 up, 0 in-stasis (EV_CeilingCrushStop), -1 down.
+    pub ceil_direction: i32,
+    /// `ceiling->tag`.
+    pub ceil_tag: i32,
+    /// `ceiling->olddirection`: the direction EV_CeilingCrushStop saved.
+    pub ceil_olddirection: i32,
 }
 
 /// One sector as the state hash reads it. `numsectors` is 0 at the title.

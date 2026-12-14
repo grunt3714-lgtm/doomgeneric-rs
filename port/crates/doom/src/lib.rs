@@ -23,6 +23,7 @@ pub mod m_random;
 pub mod p_map;
 pub mod p_maputl;
 pub mod p_mobj;
+pub mod p_ceil;
 pub mod p_doors;
 pub mod p_floor;
 pub mod p_plats;

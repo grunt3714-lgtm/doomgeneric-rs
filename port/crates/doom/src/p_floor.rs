@@ -23,8 +23,9 @@
 //! - `donutRaise` (floor_e 11) needs `EV_DoDonut` (p_floor.c:479+); cross
 //!   124-ish donut cases stay unimplemented. `T_MoveFloor`'s donutRaise
 //!   destination arm IS ported so the state machine is complete.
-//! - `EV_BuildStairs` (cross 5) and the ceiling half of cross 40/44/141
-//!   live in `p_ceilng.c` / later p_floor work.
+//! - `EV_BuildStairs` (cross 5/8) lives in `p_ceilng.c`-adjacent later
+//!   p_floor work; the ceiling subsystem itself landed in `p_ceil.rs`
+//!   (cross 40/44/141's ceiling halves are now ported there).
 
 use crate::engine::Engine;
 use crate::game::Thinker;

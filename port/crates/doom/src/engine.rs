@@ -347,6 +347,9 @@ pub struct Engine {
     /// `activeplats[]` (p_local.h): thinker indices of the live plats, C's
     /// `MAXPLATS` slots (task 1771). `None` = free slot.
     pub activeplats: Vec<Option<u32>>,
+    /// `activeceilings[]` (p_ceilng.c): thinker indices of the live
+    /// ceilings, C's `MAXCEILINGS` slots. `None` = free slot.
+    pub activeceilings: Vec<Option<u32>>,
     /// The sector list. Empty: no level is ever loaded.
     pub sectors: Vec<Sector>,
     /// `numsectors` (0).
@@ -667,6 +670,7 @@ impl Engine {
             show_messages: true, // m_menu.c: showMessages = 1
             thinkers: Vec::new(),
             activeplats: vec![None; crate::p_plats::MAXPLATS],
+            activeceilings: vec![None; crate::p_ceil::MAXCEILINGS],
             sectors: Vec::new(),
             numsectors: 0,
             leveltime: 0,
