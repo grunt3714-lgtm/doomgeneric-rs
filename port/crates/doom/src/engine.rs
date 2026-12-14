@@ -762,13 +762,17 @@ impl Engine {
     /// load `episode`/`map`, size the blockmap / sector-thinglist arrays, then
     /// spawn every map thing. Returns the loaded [`Level`].
     pub fn load_level(&mut self, episode: i32, map: i32, commercial: bool) {
+        self.gamemap = map;
+        // S_Start (p_setup.c:767): stop all sounds + change to the level's
+        // music before the map is loaded ("Make sure all sounds are stopped
+        // before Z_FreeTags"). gamemap must be set first; S_Start reads it.
+        self.s_start();
         let lvl = crate::p_setup::Level::load(&mut self.wads, episode, map, commercial);
         // blocklinks: one i32 per blockmap cell, -1 = NULL.
         let cells = (lvl.blockmap.width * lvl.blockmap.height) as usize;
         self.blocklinks = vec![-1i32; cells];
         // sector_thinglist: one i32 per sector, -1 = NULL.
         self.sector_thinglist = vec![-1i32; lvl.sectors.len()];
-        self.gamemap = map;
         self.level = Some(lvl);
         // Spawn everything. p_spawn_map_thing derives the level from
         // self.level, so keep it installed and iterate over a copy.

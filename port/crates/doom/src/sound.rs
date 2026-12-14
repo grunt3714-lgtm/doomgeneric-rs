@@ -37,6 +37,20 @@ pub const MUS_INTROA: i32 = 32;
 pub const MUS_DM2TTL: i32 = 66;
 pub const NUMMUSIC: i32 = 68;
 
+// Level / episode music numbers used by S_Start (s_sound.c:191). Each value
+// is the index of the matching name in S_MUSIC_NAMES above.
+pub const MUS_E1M1: i32 = 1;
+pub const MUS_E1M5: i32 = 5;
+pub const MUS_E1M9: i32 = 9;
+pub const MUS_E2M4: i32 = 13;
+pub const MUS_E2M5: i32 = 14;
+pub const MUS_E2M6: i32 = 15;
+pub const MUS_E2M7: i32 = 16;
+pub const MUS_E3M2: i32 = 20;
+pub const MUS_E3M3: i32 = 21;
+pub const MUS_E3M4: i32 = 22;
+pub const MUS_RUNNIN: i32 = 33;
+
 /// NUMSFX: the count of `sfx_` enum members in sounds.h. Only used for the
 /// (unobservable) S_sfx init loop and `Snd_CacheSounds`'s argument.
 pub const NUMSFX: i32 = 109;
@@ -305,6 +319,37 @@ impl Engine {
     /// `S_StartMusic(m_id)` (s_sound.c): `S_ChangeMusic(m_id, false)`.
     pub fn s_start_music(&mut self, m_id: i32) {
         self.s_change_music(m_id, false);
+    }
+
+    /// `S_Start` (s_sound.c:191): per-level startup. Kills every playing
+    /// sound, clears `mus_paused`, then changes to the level's music. Called
+    /// from `P_SetupLevel` ("Make sure all sounds are stopped before
+    /// Z_FreeTags"), before the map is loaded.
+    pub fn s_start(&mut self) {
+        // kill all playing sounds at start of level
+        for cnum in 0..self.channels.len() {
+            if self.channels[cnum].sfxinfo.is_some() {
+                self.s_stop_channel(cnum);
+            }
+        }
+        // start new music for the level
+        self.mus_paused = false;
+        let mnum;
+        if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            mnum = MUS_RUNNIN + self.gamemap - 1;
+        } else {
+            // spmus: the shareware hidden fourth-episode music table.
+            const SPMUS: [i32; 9] = [
+                MUS_E3M4, MUS_E3M2, MUS_E3M3, MUS_E1M5, MUS_E2M7,
+                MUS_E2M4, MUS_E2M6, MUS_E2M5, MUS_E1M9,
+            ];
+            if self.gameepisode < 4 {
+                mnum = MUS_E1M1 + (self.gameepisode - 1) * 9 + self.gamemap - 1;
+            } else {
+                mnum = SPMUS[(self.gamemap - 1) as usize];
+            }
+        }
+        self.s_change_music(mnum, true);
     }
 
     /// `S_ChangeMusic(musicnum, looping)` (s_sound.c:590): the intro swap,
