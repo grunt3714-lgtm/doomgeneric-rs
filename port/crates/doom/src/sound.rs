@@ -540,18 +540,14 @@ impl Engine {
         if self.i_sound_is_playing(handle) {
             self.i_stop_sound(handle);
         }
-        // Check to see if other channels are playing the same sound.
-        let mut shared = false;
-        for i in 0..SND_CHANNELS {
-            if cnum != i && self.channels[i].sfxinfo == Some(sfx) {
-                shared = true;
-                break;
-            }
-        }
-        if !shared {
-            self.s_sfx[sfx].usefulness -= 1;
-            self.channels[cnum].sfxinfo = None;
-        }
+        // The C loops to see whether other channels share this sound, then
+        // degrades usefulness and clears sfxinfo UNCONDITIONALLY — the check's
+        // result is discarded (s_sound.c:168-182). Mirror that exactly. An
+        // earlier port guarded on !shared, which left a stopped channel's
+        // sfxinfo set whenever the sound was shared, so S_GetChannel kept
+        // seeing that channel as occupied and diverged on later allocations.
+        self.s_sfx[sfx].usefulness -= 1;
+        self.channels[cnum].sfxinfo = None;
     }
 
     /// `S_StopSound(origin)` (s_sound.c): stop the first channel playing a
