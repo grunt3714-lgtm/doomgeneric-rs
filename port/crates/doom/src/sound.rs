@@ -562,57 +562,47 @@ impl Engine {
         }
     }
 
-    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c): a free channel, else one
-    /// playing this origin's sound, else one playing this sfx, else the
-    /// least interesting sound; -1 when every channel outranks it.
+    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c:262): the first open
+    /// channel, else the first playing this origin's sound (stopped and
+    /// reused) — both decided in a single left-to-right scan, exactly as the
+    /// C. When every channel is busy, kick out the first sound whose
+    /// priority does not outrank ours; -1 when there is none.
     fn s_get_channel(&mut self, origin: i32, sfx: usize) -> i32 {
-        let mut i = 0;
-        while i < SND_CHANNELS && self.channels[i].sfxinfo.is_some() {
-            i += 1;
-        }
-        if i == SND_CHANNELS {
-            // No free channel: reuse one playing this origin's sound.
-            let mut j = 0;
-            while j < SND_CHANNELS {
-                if origin != -1 && self.channels[j].origin == origin {
-                    self.s_stop_channel(j);
-                    i = j;
-                    break;
-                }
-                j += 1;
+        // Find an open channel, or one playing this origin's sound.
+        let mut cnum = SND_CHANNELS;
+        for i in 0..SND_CHANNELS {
+            if self.channels[i].sfxinfo.is_none() {
+                // an open channel
+                cnum = i;
+                break;
+            } else if origin != -1 && self.channels[i].origin == origin {
+                // this origin's sound: stop it and reuse the channel
+                self.s_stop_channel(i);
+                cnum = i;
+                break;
             }
         }
-        if i == SND_CHANNELS {
-            // Still none: a channel already playing this sfx, else the
-            // first whose priority does not outrank ours.
-            let mut j = 0;
-            while j < SND_CHANNELS && self.channels[j].sfxinfo != Some(sfx) {
-                j += 1;
-            }
-            if j == SND_CHANNELS {
-                let mut best = None;
-                for k in 0..SND_CHANNELS {
-                    if let Some(s) = self.channels[k].sfxinfo {
-                        if S_SFX[s].1 >= S_SFX[sfx].1 {
-                            best = Some(k);
-                            break;
-                        }
+        // None available: look for a lower-priority sound to kick out.
+        if cnum == SND_CHANNELS {
+            for i in 0..SND_CHANNELS {
+                if let Some(s) = self.channels[i].sfxinfo {
+                    if S_SFX[s].1 >= S_SFX[sfx].1 {
+                        cnum = i;
+                        break;
                     }
                 }
-                match best {
-                    None => return -1,
-                    Some(k) => {
-                        i = k;
-                        self.s_stop_channel(k);
-                    }
-                }
-            } else {
-                i = j;
             }
+            if cnum == SND_CHANNELS {
+                // No lower priority. Sorry, Charlie.
+                return -1;
+            }
+            // Kick out the lower-priority sound.
+            self.s_stop_channel(cnum);
         }
-        self.channels[i].sfxinfo = Some(sfx);
-        self.channels[i].origin = origin;
-        i as i32
+        let c = &mut self.channels[cnum];
+        c.sfxinfo = Some(sfx);
+        c.origin = origin;
+        cnum as i32
     }
 
     /// `S_AdjustSoundParams(listener, source, &vol, &sep)` (s_sound.c):
