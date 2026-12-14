@@ -11,6 +11,7 @@ pub mod engine;
 pub mod game;
 pub mod hu;
 pub mod info;
+pub mod m_cheat;
 pub mod menu;
 pub mod sound;
 pub mod stubs;

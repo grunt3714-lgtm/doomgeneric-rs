@@ -299,6 +299,17 @@ pub struct Engine {
     pub bfgedition: bool,
     /// am_map.c's `automapactive` (false) — read by the state hash.
     pub automapactive: bool,
+    /// am_map.c's `stopped` (AM_Start/AM_Stop) — tracks whether the automap
+    /// was torn down, so a re-enter can call AM_Stop first (am_map.c:554).
+    pub am_stopped: bool,
+    /// am_map.c's `followplayer` (init 1, am_map.c:264): whether the automap
+    /// follows the player. Toggled by the follow key; it decides whether the
+    /// arrow keys pan the map (false) or fall through to player movement
+    /// (true), so it changes which keydowns AM_Responder consumes.
+    pub followplayer: bool,
+    /// The `st_stuff.c` cheat sequences (cht_CheckCheat match state), the
+    /// port's equivalent of the C file-scope `cheatseq_t` globals.
+    pub cheat_bank: crate::m_cheat::CheatBank,
     pub storedemo: bool,
     pub startloadgame: i32,
     pub autostart: bool,
@@ -634,6 +645,9 @@ impl Engine {
             wipegamestate: GS_DEMOSCREEN,
             bfgedition: false,
             automapactive: false,
+            am_stopped: false,
+            followplayer: true,
+            cheat_bank: crate::m_cheat::CheatBank::new(),
             storedemo: false,
             startloadgame: 0,
             autostart: false,

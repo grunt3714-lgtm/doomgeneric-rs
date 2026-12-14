@@ -7,6 +7,13 @@
 //! observe is implemented exactly as the C does.
 
 use crate::engine::Engine;
+use crate::info::{PW_INVULNERABILITY, PW_STRENGTH, WP_CHAINSAW};
+use crate::p_mobj::{CF_GODMODE, CF_NOCLIP};
+use crate::sound::{MUS_E1M1, MUS_RUNNIN};
+use crate::stubs::{
+    EXE_CHEX, EXE_ULTIMATE, MISSION_DOOM, MODE_COMMERCIAL, MODE_REGISTERED, MODE_RETAIL,
+    MODE_SHAREWARE,
+};
 use crate::p_setup::FRACUNIT;
 
 pub const MAXPLAYERS: usize = 4;
@@ -61,6 +68,51 @@ pub const EV_KEYUP: i32 = 1;
 pub const EV_MOUSE: i32 = 2;
 pub const EV_JOYSTICK: i32 = 3;
 pub const EV_QUIT: i32 = 4;
+
+// d_mode.h skill_t: sk_nightmare is the last (and highest) skill.
+pub const SK_NIGHTMARE: i32 = 4;
+
+// m_controls.h:141 — key_map_toggle defaults to KEY_TAB (doomkeys.h: 9).
+pub const KEY_TAB: i32 = 9;
+
+// m_controls.h map-control defaults — the automap keys AM_Responder matches
+// (am_map.c:613). The four arrow keys double as the movement keys, so while
+// the automap is up and following the player they fall through to movement.
+const KEY_MAP_NORTH: i32 = 0xad; // KEY_UPARROW
+const KEY_MAP_SOUTH: i32 = 0xaf; // KEY_DOWNARROW
+const KEY_MAP_EAST: i32 = 0xae; // KEY_RIGHTARROW
+const KEY_MAP_WEST: i32 = 0xac; // KEY_LEFTARROW
+const KEY_MAP_ZOOMOUT: i32 = '-' as i32;
+const KEY_MAP_ZOOMIN: i32 = '=' as i32;
+const KEY_MAP_MAXZOOM: i32 = '0' as i32;
+const KEY_MAP_FOLLOW: i32 = 'f' as i32;
+const KEY_MAP_GRID: i32 = 'g' as i32;
+const KEY_MAP_MARK: i32 = 'm' as i32;
+const KEY_MAP_CLEARMARK: i32 = 'c' as i32;
+
+// deh_misc.h cheat-effect defaults. DEH_String is the identity (FEATURE_DEH
+// is undefined), so the compile-time defaults are the only values.
+const DEH_GOD_MODE_HEALTH: i32 = 100;
+const DEH_IDFA_ARMOR: i32 = 200;
+const DEH_IDFA_ARMOR_CLASS: i32 = 2;
+const DEH_IDKFA_ARMOR: i32 = 200;
+const DEH_IDKFA_ARMOR_CLASS: i32 = 2;
+
+// d_englsh.h status-bar cheat messages. Cosmetic only — the state hash does
+// not read player.message and the status bar is not rendered — but set for
+// fidelity so a future ST_Responder port has the strings in place.
+const STSTR_MUS: &str = "Music Change";
+const STSTR_NOMUS: &str = "IMPOSSIBLE SELECTION";
+const STSTR_DQDON: &str = "Degreelessness Mode On";
+const STSTR_DQDOFF: &str = "Degreelessness Mode Off";
+const STSTR_KFAADDED: &str = "Very Happy Ammo Added";
+const STSTR_FAADDED: &str = "Ammo (no keys) Added";
+const STSTR_NCON: &str = "No Clipping Mode ON";
+const STSTR_NCOFF: &str = "No Clipping Mode OFF";
+const STSTR_BEHOLD: &str = "inVuln, Str, Inviso, Rad, Allmap, or Lite-amp";
+const STSTR_BEHOLDX: &str = "Power-up Toggled";
+const STSTR_CHOPPERS: &str = "... doesn't suck - GM";
+const STSTR_CLEV: &str = "Changing Level...";
 
 /// `ticcmd_t` (d_ticcmd.h), 16 bytes with the C layout:
 /// offsets 0,1 moves; 2-3 angleturn; 4 chatchar; 5 buttons; 6 consistancy;
@@ -616,8 +668,11 @@ impl Engine {
 
     /// `G_Responder` (g_game.c:~740).
     pub fn g_responder(&mut self, ev: &Event) -> bool {
-        // F_Responder / HU_Responder / ST_Responder / AM_Responder: all
-        // return false outside their modes (finale text, chat, automap).
+        // G_Responder (g_game.c:733). Spy mode (key_spy = F12), the
+        // GS_FINALE / F_Responder branch, test-controls mouse handling, and
+        // the next/prev-weapon keys are not ported (out of scope; F12 never
+        // arrives, and key_prevweapon/key_nextweapon default to 0, which is
+        // never posted as an event).
         if self.gameaction == GA_NOTHING
             && !self.singledemo
             && (self.demoplayback || self.gamestate == GS_DEMOSCREEN)
@@ -630,6 +685,20 @@ impl Engine {
                 return true;
             }
             return false;
+        }
+        // g_game.c:763 — during level play the HUD / status-bar / automap
+        // responders each get a chance to eat the event. HU_Responder (chat)
+        // is not ported; ST_Responder always returns false; AM_Responder's
+        // return value decides whether the gamekeydown switch below runs —
+        // while the automap is up it eats every keydown, so no movement keys
+        // register, exactly as in the C.
+        if self.gamestate == GS_LEVEL {
+            if self.st_responder(ev) {
+                return true;
+            }
+            if self.am_responder(ev) {
+                return true;
+            }
         }
         match ev.typ {
             EV_KEYDOWN => {
@@ -649,6 +718,268 @@ impl Engine {
             }
             _ => false,
         }
+    }
+
+    /// `ST_Responder` (st_stuff.c:439): intercept cheat keys during level
+    /// play. Always returns `false`, exactly like the C — cheat handling is
+    /// a side effect, and `G_Responder` must keep falling through to
+    /// `AM_Responder`.
+    ///
+    /// The C also filters automap on/off keyup messages here
+    /// (`ev->data1 & 0xffff0000 == AM_MSGHEADER`), but those events are never
+    /// produced by this platform (`DG_GetKey` yields raw key codes < 256) and
+    /// the port has no `st_gamestate` to update, so that branch is omitted.
+    pub fn st_responder(&mut self, ev: &Event) -> bool {
+        if ev.typ != EV_KEYDOWN {
+            return false;
+        }
+        let key = ev.data2; // the typed character (cht_CheckCheat's `key`)
+        let ci = self.consoleplayer as usize;
+
+        // if (!netgame && gameskill != sk_nightmare) { ...status-bar cheats... }
+        if !self.netgame && self.gameskill != SK_NIGHTMARE {
+            let mission_is_doom = self.logical_gamemission() == MISSION_DOOM;
+
+            // 'dqd' cheat for toggleable god mode
+            if self.cheat_bank.god.check(key) {
+                self.players[ci].cheats ^= CF_GODMODE;
+                if self.players[ci].cheats & CF_GODMODE != 0 {
+                    if let Some(mo) = self.players[ci].mo {
+                        self.thinkers[mo as usize].health = DEH_GOD_MODE_HEALTH;
+                    }
+                    self.players[ci].health = DEH_GOD_MODE_HEALTH;
+                    self.players[ci].message = Some(STSTR_DQDON.to_string());
+                } else {
+                    self.players[ci].message = Some(STSTR_DQDOFF.to_string());
+                }
+            }
+            // 'fa' cheat for killer fucking arsenal
+            else if self.cheat_bank.ammokey.check(key) {
+                self.players[ci].armorpoints = DEH_IDFA_ARMOR;
+                self.players[ci].armortype = DEH_IDFA_ARMOR_CLASS;
+                for i in 0..NUMWEAPONS {
+                    self.players[ci].weaponowned[i] = 1;
+                }
+                for i in 0..NUMAMMO {
+                    self.players[ci].ammo[i] = self.players[ci].maxammo[i];
+                }
+                self.players[ci].message = Some(STSTR_FAADDED.to_string());
+            }
+            // 'kfa' cheat for key full ammo
+            else if self.cheat_bank.ammo.check(key) {
+                self.players[ci].armorpoints = DEH_IDKFA_ARMOR;
+                self.players[ci].armortype = DEH_IDKFA_ARMOR_CLASS;
+                for i in 0..NUMWEAPONS {
+                    self.players[ci].weaponowned[i] = 1;
+                }
+                for i in 0..NUMAMMO {
+                    self.players[ci].ammo[i] = self.players[ci].maxammo[i];
+                }
+                for i in 0..NUMCARDS {
+                    self.players[ci].cards[i] = 1;
+                }
+                self.players[ci].message = Some(STSTR_KFAADDED.to_string());
+            }
+            // 'mus' cheat for changing music
+            else if self.cheat_bank.mus.check(key) {
+                self.players[ci].message = Some(STSTR_MUS.to_string());
+                let mut buf = [0u8; 3];
+                self.cheat_bank.mus.get_param(&mut buf);
+                // The original v1.9 had a bug that tried to play back the Doom
+                // II music regardless of gamemode; fixed in Ultimate Doom so
+                // it works for the Doom 1 music as well.
+                if self.gamemode == MODE_COMMERCIAL || self.gameversion < EXE_ULTIMATE {
+                    let tens = buf[0] as i32 - b'0' as i32;
+                    let ones = buf[1] as i32 - b'0' as i32;
+                    if tens * 10 + ones > 35 {
+                        self.players[ci].message = Some(STSTR_NOMUS.to_string());
+                    } else {
+                        self.s_change_music(MUS_RUNNIN + tens * 10 + ones - 1, true);
+                    }
+                } else {
+                    let tens = buf[0] as i32 - b'1' as i32;
+                    let ones = buf[1] as i32 - b'1' as i32;
+                    if tens * 9 + ones > 31 {
+                        self.players[ci].message = Some(STSTR_NOMUS.to_string());
+                    } else {
+                        self.s_change_music(MUS_E1M1 + tens * 9 + ones, true);
+                    }
+                }
+            }
+            // Noclip cheat. For Doom 1, use idspispopd; for all others, use
+            // idclip. The `||` short-circuits, so only one of the two
+            // sequences is fed per keypress depending on the mission —
+            // replicate exactly (feeding both would corrupt the other's
+            // buffer).
+            else if (mission_is_doom && self.cheat_bank.noclip.check(key))
+                || (!mission_is_doom && self.cheat_bank.commercial_noclip.check(key))
+            {
+                self.players[ci].cheats ^= CF_NOCLIP;
+                if self.players[ci].cheats & CF_NOCLIP != 0 {
+                    self.players[ci].message = Some(STSTR_NCON.to_string());
+                } else {
+                    self.players[ci].message = Some(STSTR_NCOFF.to_string());
+                }
+            }
+            // 'behold?' power-up cheats — a SEPARATE for loop (not part of the
+            // else-if chain above): every keydown feeds all six sequences, and
+            // each match toggles the power independently.
+            for i in 0..6 {
+                if self.cheat_bank.powerup[i].check(key) {
+                    if self.players[ci].powers[i] == 0 {
+                        self.p_give_power(ci as u32, i as i32);
+                    } else if i != PW_STRENGTH as usize {
+                        self.players[ci].powers[i] = 1;
+                    } else {
+                        self.players[ci].powers[i] = 0;
+                    }
+                    self.players[ci].message = Some(STSTR_BEHOLDX.to_string());
+                }
+            }
+            // 'behold' power-up menu / 'choppers' invulnerability & chainsaw /
+            // 'mypos' player position (a separate if-else-if chain).
+            if self.cheat_bank.powerup[6].check(key) {
+                self.players[ci].message = Some(STSTR_BEHOLD.to_string());
+            } else if self.cheat_bank.choppers.check(key) {
+                self.players[ci].weaponowned[WP_CHAINSAW as usize] = 1;
+                self.players[ci].powers[PW_INVULNERABILITY as usize] = 1;
+                self.players[ci].message = Some(STSTR_CHOPPERS.to_string());
+            } else if self.cheat_bank.mypos.check(key) {
+                if let Some(mo) = self.players[ci].mo {
+                    let t = &self.thinkers[mo as usize];
+                    self.players[ci].message = Some(format!(
+                        "ang=0x{:x};x,y=(0x{:x},0x{:x})",
+                        t.angle, t.x, t.y
+                    ));
+                }
+            }
+        }
+
+        // 'clev' change-level cheat — gated on !netgame only (NOT gameskill).
+        if !self.netgame && self.cheat_bank.clev.check(key) {
+            let mut buf = [0u8; 3];
+            self.cheat_bank.clev.get_param(&mut buf);
+            let mut epsd;
+            let map;
+            if self.gamemode == MODE_COMMERCIAL {
+                epsd = 1;
+                map = (buf[0] as i32 - b'0' as i32) * 10 + buf[1] as i32 - b'0' as i32;
+            } else {
+                epsd = buf[0] as i32 - b'0' as i32;
+                map = buf[1] as i32 - b'0' as i32;
+            }
+            // Chex.exe always warps to episode 1.
+            if self.gameversion == EXE_CHEX {
+                epsd = 1;
+            }
+            // Catch invalid maps.
+            if epsd < 1 {
+                return false;
+            }
+            if map < 1 {
+                return false;
+            }
+            if (self.gamemode == MODE_RETAIL && (epsd > 4 || map > 9))
+                || (self.gamemode == MODE_REGISTERED && (epsd > 3 || map > 9))
+                || (self.gamemode == MODE_SHAREWARE && (epsd > 1 || map > 9))
+                // The source release has this check as map > 34. However,
+                // Vanilla Doom allows IDCLEV up to MAP40 even though it
+                // normally crashes.
+                || (self.gamemode == MODE_COMMERCIAL && (epsd > 1 || map > 40))
+            {
+                return false;
+            }
+            self.players[ci].message = Some(STSTR_CLEV.to_string());
+            self.g_defered_init_new(self.gameskill, epsd, map);
+        }
+
+        false
+    }
+
+    /// `AM_Responder` (am_map.c:595): handle events while the automap is up.
+    ///
+    /// The C if-else chain (am_map.c:613) decides which keydowns are consumed
+    /// (`rc = true`) and which fall through to `G_Responder`'s gamekeydown
+    /// switch (`rc = false`, i.e. the player still moves): the four arrow
+    /// keys pan only when NOT following the player; the zoom / toggle /
+    /// max-zoom / follow / grid / mark / clear-mark keys are always consumed;
+    /// and every other key hits the final `else` and is NOT consumed. The
+    /// toggle (`AM_Stop`) and the follow key are the only state effects — the
+    /// pan / zoom / grid / mark branches mutate automap drawing state
+    /// (`m_paninc`, `mtof_zoommul`, `grid`, ...) that this port does not model
+    /// (no automap renderer) and that the state hash does not read.
+    pub fn am_responder(&mut self, ev: &Event) -> bool {
+        let mut rc = false;
+        if !self.automapactive {
+            if ev.typ == EV_KEYDOWN && ev.data1 == KEY_TAB {
+                self.am_start();
+                self.viewactive = false;
+                rc = true;
+            }
+        } else if ev.typ == EV_KEYDOWN {
+            let key = ev.data1;
+            if key == KEY_MAP_EAST
+                || key == KEY_MAP_WEST
+                || key == KEY_MAP_NORTH
+                || key == KEY_MAP_SOUTH
+            {
+                // Pan keys (the arrow keys). Following the player => let the
+                // event fall through to movement; otherwise pan the automap
+                // (m_paninc — display-only, not ported; consumed).
+                rc = !self.followplayer;
+            } else if key == KEY_MAP_ZOOMOUT
+                || key == KEY_MAP_ZOOMIN
+                || key == KEY_TAB
+                || key == KEY_MAP_MAXZOOM
+                || key == KEY_MAP_FOLLOW
+                || key == KEY_MAP_GRID
+                || key == KEY_MAP_MARK
+                || key == KEY_MAP_CLEARMARK
+            {
+                // Automap control keys: consumed. Only the toggle and the
+                // follow key have state effects; the rest mutate drawing
+                // state this port does not model.
+                rc = true;
+                if key == KEY_TAB {
+                    // bigstate = 0; viewactive = true; AM_Stop();
+                    self.viewactive = true;
+                    self.am_stop();
+                } else if key == KEY_MAP_FOLLOW {
+                    // followplayer = !followplayer; f_oldloc.x = INT_MAX;
+                    self.followplayer = !self.followplayer;
+                }
+            } else {
+                // Unknown key: the C's final `else` sets rc = false, so the
+                // event falls through to the gamekeydown switch (movement).
+                rc = false;
+            }
+            // The C also checks the "iddt" automap cheat here (rc = false +
+            // cycling `cheating`); `cheating` is automap-render state the
+            // state hash does not read and the cheat's match state is
+            // independent of every other cheat — omitted.
+        }
+        rc
+    }
+
+    /// `AM_Stop` (am_map.c:546). The C also unloads the automap pics and
+    /// posts an `AM_MSGEXITED` notify to ST_Responder (status-bar state);
+    /// neither exists in this port, so only the state-affecting parts remain.
+    pub fn am_stop(&mut self) {
+        self.automapactive = false;
+        self.am_stopped = true;
+    }
+
+    /// `AM_Start` (am_map.c:554). The C calls AM_LevelInit / AM_loadPics
+    /// (automap geometry + renderer) — not ported. The state effect is
+    /// `automapactive = true` (via AM_initVariables) plus the `stopped`
+    /// bookkeeping that makes a re-enter call AM_Stop first.
+    pub fn am_start(&mut self) {
+        if !self.am_stopped {
+            self.am_stop();
+        }
+        self.am_stopped = false;
+        // AM_initVariables: automapactive = true (+ drawing state, not ported).
+        self.automapactive = true;
     }
 
     /// `D_PostEvent` (d_event.c): append to the queue. The C queue is a fixed
