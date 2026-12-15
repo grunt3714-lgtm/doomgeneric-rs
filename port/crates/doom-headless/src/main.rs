@@ -871,6 +871,27 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
     let plat = Rc::new(RefCell::new(TracePlatform::new(out, case.keys.clone())));
     engine.attach_platform(Box::new(Shared(plat.clone())));
 
+    // harness.c:679-691 — the atexit(finish): on an I_Error exit the ref
+    // still writes the E line, the workdir's G lines and a demo being
+    // recorded. The engine's i_error fires this hook so the port's trace
+    // ends the same way instead of mid-frame.
+    {
+        let plat_rc = Rc::clone(&plat);
+        doom::stubs::set_i_error_hook(Box::new(move |_msg, engine| {
+            if let Some(e) = engine {
+                if e.demorecording && !e.demoname.is_empty() && e.demo_p <= e.demobuffer.len() {
+                    let mut buf = e.demobuffer[..e.demo_p].to_vec();
+                    buf.push(doom::d_demo::DEMOMARKER);
+                    let _ = std::fs::write(&e.demoname, &buf);
+                }
+            }
+            let mut p = plat_rc.borrow_mut();
+            let frame = p.frame;
+            p.line(format!("E {frame}\n"));
+            list_files(&mut p, ".", "");
+        }));
+    }
+
     // Frame 0: the case's actions run before the engine exists (the harness
     // runs them against a zeroed engine too); save/load/exitlevel are
     // level-play operations the title cases never carry.

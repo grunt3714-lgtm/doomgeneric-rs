@@ -550,8 +550,17 @@ impl Engine {
         write_savegame_eof(&mut w);
 
         // g_game.c:1651-1656: the vanilla cap (default on; the harness
-        // carries no config to turn it off).
+        // carries no config to turn it off). The ref I_ErrorS BEFORE the
+        // fclose, so the bytes on disk when the harness's atexit(finish)
+        // lists the workdir are only the flushed stdio buffers: whole
+        // 4096-byte blocks (glibc allocates st_blksize; evidence: save-009's
+        // ref temp.dsg was listed as 180224 = 44*4096 while the file only
+        // reached 181874 during exit()'s final flush). The remainder never
+        // needs writing: nothing observes the file after the G lines.
         if self.vanilla_savegame_limit && w.len() > SAVEGAMESIZE {
+            let bytes = w.as_bytes();
+            let chunked = (bytes.len() / 4096) * 4096;
+            let _ = std::fs::write(&temp, &bytes[..chunked]);
             self.i_error("Savegame buffer overrun");
         }
 
@@ -637,7 +646,12 @@ impl Engine {
         let n = desc.len().min(31);
         d[..n].copy_from_slice(&desc[..n]);
         self.savedescription = d;
-        self.gameaction = GA_SAVEGAME;
+        // g_game.c:1607 — G_SaveGame only raises the flag; the button is
+        // injected by G_BuildTiccmd on the next ticcmd (g_game.c:572-575,
+        // which REPLACES cmd.buttons) and the BTS_SAVEGAME case in G_Ticker's
+        // command loop (g_game.c:979) sets gameaction — so G_DoSaveGame runs
+        // from the NEXT G_Ticker's action loop, one tic after the save action.
+        self.sendsave = true;
     }
 
     /// `G_DeferedInitNew` (g_game.c:1698).

@@ -10,6 +10,31 @@
 
 use crate::engine::Engine;
 use crate::Platform;
+use std::cell::RefCell;
+
+thread_local! {
+    static I_ERROR_HOOK: RefCell<Option<Box<dyn Fn(&str, Option<&Engine>)>>> =
+        const { RefCell::new(None) };
+}
+
+/// The headless runner installs this so `i_error` can run the platform's
+/// `finish` before exiting: the ref's `I_Error` unwinds through `exit()`,
+/// whose `atexit(finish)` still writes the E line, the workdir's G lines and
+/// a demo being recorded (harness.c:679-691). Without it the port's trace
+/// would end mid-frame. Free-form call sites (startup errors like a missing
+/// IWAD) pass `None` — unreachable in harness cases, which always carry an
+/// IWAD — and the demo part of `finish` is skipped for those.
+pub fn set_i_error_hook(hook: Box<dyn Fn(&str, Option<&Engine>)>) {
+    I_ERROR_HOOK.with(|h| *h.borrow_mut() = Some(hook));
+}
+
+fn fire_i_error_hook(msg: &str, e: Option<&Engine>) {
+    I_ERROR_HOOK.with(|h| {
+        if let Some(hook) = h.borrow().as_ref() {
+            hook(msg, e);
+        }
+    });
+}
 
 /// `I_Error` (i_system.c): print to stderr, run the exit functions registered
 /// with `run_on_error`, then `exit(-1)` — status 255. The harness's own
@@ -21,6 +46,7 @@ use crate::Platform;
 /// a successful run — atexit is skipped — and a no-op stub here), and
 /// `S_Shutdown`'s platform calls emit no trace lines.
 pub fn i_error(msg: &str) -> ! {
+    fire_i_error_hook(msg, None);
     eprintln!("I_Error: {msg}");
     std::process::exit(255);
 }
@@ -33,9 +59,12 @@ pub fn i_error(msg: &str) -> ! {
 pub fn r_video_erase(_ofs: usize, _count: i32) {}
 
 impl Engine {
-    /// Method form of [`i_error`] (the C calls it as a plain function).
+    /// Method form of [`i_error`] (the C calls it as a plain function). Fires
+    /// the runner's finish hook with this engine before exiting.
     pub fn i_error(&self, msg: &str) -> ! {
-        i_error(msg)
+        fire_i_error_hook(msg, Some(self));
+        eprintln!("I_Error: {msg}");
+        std::process::exit(255);
     }
 
     /// `I_Quit` (i_system.c:246): runs the exit functions, then — with
