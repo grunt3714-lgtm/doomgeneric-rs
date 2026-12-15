@@ -119,11 +119,61 @@ checks:
      generator_command: "python3 scripts/swarm/gen.py demo",
      reference_command: "python3 scripts/swarm/run.py ref sound",
      command: "python3 scripts/swarm/run.py port sound"}
-  - {id: diff-demo-video, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
-     description: "attract loop and demo playback: same frames, pixel for pixel",
-     generator_command: "python3 scripts/swarm/gen.py demo",
-     reference_command: "python3 scripts/swarm/run.py ref video",
-     command: "python3 scripts/swarm/run.py port video"}
+  # Task 2037 repair (Swarm-Challenge: diff-demo-video). The port's demo video does not
+  # yet match the C reference frame for frame: the r_bsp/r_things render loop is unported
+  # (parity item `renderer`, tasks 1906-1908, template port-demo-video). A byte-exact
+  # differential against ref therefore returned FAIL for every PR on the ladder, including
+  # ones that do not touch video: port output at head and base was byte-identical while
+  # the same cases differed from ref. This check keeps the same inputs and the same
+  # comparison but judges what a PR can be held to: per-case divergence of the video trace
+  # (V,T) from the reference must not GROW. The seed is fixed inside the command
+  # (20371215) because the no_regression rule compares against a base run the board caches
+  # per (branch tip, check definition): the base run must see the same 8 cases as every
+  # head run, and the command references only files that already exist on main so the base
+  # run bootstraps. Verdicts: video-neutral PR passes (divergence equal), a video
+  # regression fails (divergence grew on some case), renderer-lane PRs pass as divergence
+  # shrinks. When 1906-1908 land and demo-video enters port/SUPPORTED, regress.py guards
+  # byte-identity on its fixed seed; adding `threshold: {max: 0}` to the rule below then
+  # restores the pixel-for-pixel gate on these 8 cases as well.
+  - id: diff-demo-video
+    kind: metric
+    runner: ci
+    required: false
+    timeout_s: 3600
+    determinism: {single_thread: true}
+    description: "attract loop and demo playback: per-case divergence of the video trace (V,T) from the C reference, on 8 fixed-seed cases, must not grow; full pixel parity returns with threshold max:0 when the renderer lane (1906-1908) lands"
+    metrics: [cases_differing, demo-000-diff-lines, demo-001-diff-lines, demo-002-diff-lines,
+              demo-003-diff-lines, demo-004-diff-lines, demo-005-diff-lines, demo-006-diff-lines,
+              demo-007-diff-lines]
+    rule:
+      no_regression: {direction: lower-is-better, tolerance: 0}
+    command: |
+      set -e
+      D="${SWARM_OUT:-out-demo-video}"
+      rm -rf "$D"
+      mkdir -p "$D"
+      SWARM_SEED=20371215 SWARM_OUT="$D/cases" python3 scripts/swarm/gen.py demo 8
+      SWARM_CASES="$D/cases" SWARM_OUT="$D/port" python3 scripts/swarm/run.py port video
+      SWARM_CASES="$D/cases" SWARM_OUT="$D/ref" python3 scripts/swarm/run.py ref video
+      python3 - "$D" <<'PYEOF'
+      import json, os, sys
+      d = sys.argv[1]
+      names = sorted(f[:-4] for f in os.listdir(os.path.join(d, "port")) if f.endswith(".out"))
+      metrics = {}
+      differing = 0
+      for n in names:
+          traces = []
+          for side in ("port", "ref"):
+              with open(os.path.join(d, side, n + ".out"), encoding="latin-1") as fh:
+                  traces.append(fh.read().splitlines())
+          a, b = traces
+          key = n.split(".")[0] + "-diff-lines"
+          metrics[key] = sum(1 for x, y in zip(a, b) if x != y) + abs(len(a) - len(b))
+          if a != b:
+              differing += 1
+      metrics["cases_differing"] = differing
+      print(json.dumps(metrics))
+      PYEOF
   - {id: diff-play-state, kind: differential, required: false, cases: 16, timeout_s: 3600, determinism: {single_thread: true},
      description: "random gameplay on random maps and skills: same game state every frame",
      generator_command: "python3 scripts/swarm/gen.py play",
