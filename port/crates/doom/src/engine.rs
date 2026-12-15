@@ -137,6 +137,10 @@ pub struct Engine {
     pub demoend: usize,
     /// `vanilla_demo_limit` (g_game.c, init false here): the 128-tic demo cap.
     pub vanilla_demo_limit: bool,
+    /// `vanilla_savegame_limit` (g_game.c:230): defaults to **1**; the
+    /// harness carries no config that would turn it off, so the save-size cap
+    /// is active.
+    pub vanilla_savegame_limit: bool,
     /// `respawnparm` / `nomonsters` (g_game.c): set from the demo header.
     pub respawnparm: bool,
     pub nomonsters: bool,
@@ -560,6 +564,7 @@ impl Engine {
             demo_p: 0,
             demoend: 0,
             vanilla_demo_limit: false,
+            vanilla_savegame_limit: true,
             respawnparm: false,
             nomonsters: false,
             skyflatnum: 0,
@@ -967,6 +972,11 @@ impl Engine {
         } else {
             self.d_start_title();
         }
+        // d_main.c:435-436: G_BeginRecording writes the demo header once,
+        // after the autostart level exists and before the first tic.
+        if self.demorecording {
+            crate::d_demo::g_begin_recording(self);
+        }
         self.d_doom_loop();
     }
 
@@ -1010,6 +1020,16 @@ impl Engine {
                     1
                 };
             }
+            self.autostart = true;
+        }
+
+        // -record <name> (d_main.c:1804-1810): G_RecordDemo + autostart. The
+        // demo file itself is only written when recording ends (harness.c's
+        // finish, or G_CheckDemoStatus on an engine exit).
+        let p = check_parm_with_args(&self.args, "-record", 1);
+        if p > 0 {
+            let name = self.args[p as usize + 1].clone();
+            crate::d_demo::g_record_demo(self, &name);
             self.autostart = true;
         }
     }

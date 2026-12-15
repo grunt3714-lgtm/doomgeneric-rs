@@ -419,10 +419,12 @@ impl Engine {
                 GA_LOADLEVEL => self.g_do_load_level(),
                 GA_PLAYDEMO => self.g_do_play_demo(),
                 GA_NEWGAME => self.g_do_new_game(),
-                // ga_newgame (-warp / new game), save / load / level-exit /
-                // victory / screenshot are other tasks' engines (play, 1048,
-                // finale); none fires from an attract demo, so they are
-                // marked rather than guessed.
+                GA_SAVEGAME => self.g_do_save_game(),
+                GA_LOADGAME => self.g_do_load_game(),
+                // ga_newgame (-warp / new game) and level-exit / victory /
+                // screenshot are other tasks' engines (play, finale); none
+                // fires from an attract demo, so they are marked rather than
+                // guessed.
                 _ => self.i_error("G_Ticker: gameaction unimplemented (level play)"),
             }
         }
@@ -437,6 +439,11 @@ impl Engine {
             // while a demo plays; demoplayback is false at the title screen.
             if self.demoplayback {
                 self.g_read_demo_ticcmd(&mut cmd);
+            }
+            // G_WriteDemoTiccmd (g_game.c:919): while recording, the command
+            // goes into the demo buffer right after the playback read.
+            if self.demorecording {
+                crate::d_demo::g_write_demo_ticcmd(self, &cmd);
             }
             // G_WriteDemoTiccmd: demorecording is false here.
             if cmd.forwardmove as i32 > TURBOTHRESHOLD {
@@ -519,6 +526,108 @@ impl Engine {
         self.savename = bytes.to_vec();
         self.savename.push(0);
         self.gameaction = GA_LOADGAME;
+    }
+
+    /// `G_DoSaveGame` (g_game.c:1610): the archive is written to a temporary
+    /// file and renamed into place, so a failed or oversized save never
+    /// clobbers the existing slot.
+    pub fn g_do_save_game(&mut self) {
+        use crate::p_saveg::{
+            archive_players, write_savegame_eof, write_savegame_header, SaveWriter, SAVEGAMESIZE,
+        };
+
+        // P_TempSaveGameFile (p_saveg.c:53): savegamedir + "temp.dsg".
+        let dir = crate::menu::c_str(&self.savegamedir).to_string();
+        let temp = format!("{dir}temp.dsg");
+        let savefile = self.p_save_game_file(self.savegameslot);
+
+        let mut w = SaveWriter::new();
+        write_savegame_header(&mut w, self, &self.savedescription);
+        archive_players(&mut w, self);
+        crate::p_saveg::world::archive_world(&mut w, self);
+        crate::p_saveg::mobj::archive_thinkers(&mut w, self);
+        crate::p_saveg::specials::archive_specials(&mut w, self);
+        write_savegame_eof(&mut w);
+
+        // g_game.c:1651-1656: the vanilla cap (default on; the harness
+        // carries no config to turn it off).
+        if self.vanilla_savegame_limit && w.len() > SAVEGAMESIZE {
+            self.i_error("Savegame buffer overrun");
+        }
+
+        if std::fs::write(&temp, w.as_bytes()).is_err() {
+            // C retries into a recovery file under the temp dir and then
+            // I_Errors; the recovery copy is not part of the trace.
+            self.i_error(&format!("Failed to open '{temp}' to write savegame."));
+        }
+        let _ = std::fs::remove_file(&savefile);
+        if std::fs::rename(&temp, &savefile).is_err() {
+            self.i_error(&format!("Failed to rename '{temp}' to '{savefile}'."));
+        }
+
+        self.gameaction = GA_NOTHING;
+        self.savedescription = [0u8; 32];
+        if let Some(p) = self.players.get_mut(self.consoleplayer as usize) {
+            // players[consoleplayer].message = DEH_String(GGSAVED)
+            // (g_game.c:1688; d_englsh.h:132). The harness's S line does not
+            // hash message, but the state must still match after a save.
+            p.message = Some("game saved.".to_string());
+        }
+        // R_FillBackScreen: a renderer call; the headless platform draws
+        // nothing, so there is no back screen to refill.
+    }
+
+    /// `G_DoLoadGame` (g_game.c:1548): read the header, reload a base level
+    /// with `G_InitNew`, restore the saved `leveltime`, then dearchive
+    /// players → world → thinkers → specials and check the EOF marker.
+    pub fn g_do_load_game(&mut self) {
+        use crate::p_saveg::{
+            read_savegame_eof, read_savegame_header, unarchive_players_load, SaveReader,
+        };
+
+        // g_game.c:1551: the action clears itself before anything can fail.
+        self.gameaction = GA_NOTHING;
+
+        let name = crate::menu::c_str(&self.savename).to_string();
+        let data = match std::fs::read(&name) {
+            // fopen failure: the ref returns silently (g_game.c:1556-1558).
+            Err(_) => return,
+            Ok(d) => d,
+        };
+        let mut r = SaveReader::new(data);
+        let version = self.g_vanilla_version_code();
+        let hdr = match read_savegame_header(&mut r, version) {
+            // Bad version: close and return silently (g_game.c:1563-1567).
+            None => return,
+            Some(h) => h,
+        };
+
+        // P_ReadSaveGameHeader assigned these globals (p_saveg.c:1400-1414).
+        self.gameskill = hdr.skill;
+        self.gameepisode = hdr.episode;
+        self.gamemap = hdr.map;
+        for i in 0..MAXPLAYERS {
+            self.playeringame[i] = hdr.playeringame[i];
+        }
+        self.leveltime = hdr.leveltime;
+
+        // g_game.c:1572-1575: G_InitNew reloads the base level (which resets
+        // leveltime), so the saved value is restored after it.
+        let savedleveltime = self.leveltime;
+        self.g_init_new(hdr.skill, hdr.episode, hdr.map);
+        self.leveltime = savedleveltime;
+
+        // P_UnArchivePlayers (p_saveg.c:1456) then world / thinkers / specials.
+        unarchive_players_load(&mut r, self);
+        crate::p_saveg::world::unarchive_world(&mut r, self);
+        crate::p_saveg::mobj::unarchive_thinkers(&mut r, self);
+        crate::p_saveg::specials::unarchive_specials(&mut r, self);
+
+        if !read_savegame_eof(&mut r) {
+            self.i_error("Bad savegame");
+        }
+        // R_ExecuteSetViewSize / R_FillBackScreen: renderer calls with no
+        // headless effect.
     }
 
     /// `G_SaveGame` (g_game.c:1601).
@@ -1465,9 +1574,14 @@ impl Engine {
         }
 
         if self.demorecording {
-            // Recording: append the end marker and write the demo file. The
-            // harness cases never record; marked rather than guessed.
-            self.i_error("G_CheckDemoStatus: demo recording unimplemented");
+            // G_CheckDemoStatus's recording branch (g_game.c:2290-2297):
+            // write the demo file, then I_Error("Demo %s recorded"). The
+            // normal-completion path writes the same file via demo_finalize
+            // before the E/G lines; reaching this branch mid-run means the
+            // ref would exit the process here.
+            if crate::d_demo::g_check_demo_status(self) == crate::d_demo::DemoStatus::Ended {
+                self.i_error("Demo recorded");
+            }
         }
     }
 }

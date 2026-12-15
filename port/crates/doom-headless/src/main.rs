@@ -785,10 +785,18 @@ fn dump_state_fields(engine: &Engine, frame: i64) {
     eprintln!("DFMETA {frame} mobjs={nm} sectors={}", engine.numsectors);
 }
 
-/// `finish` (harness.c): the E line, then the workdir's files as G lines
-/// (recursive, names sorted by strcmp within each directory), then close.
-fn finish(plat: &mut TracePlatform, workdir: &str) {
-    // demorecording would write the demo file; never set at the title.
+/// `finish` (harness.c): write a demo being recorded, then the E line, then
+/// the workdir's files as G lines (recursive, names sorted by strcmp within
+/// each directory), then close.
+fn finish(plat: &mut TracePlatform, workdir: &str, engine: &mut Engine) {
+    // harness.c:679-686: a demo being recorded is written the way
+    // G_CheckDemoStatus writes it, without its I_Error — marker byte on the
+    // live buffer, whole file out, before the E line; never set at the title.
+    if let Some((name, bytes)) = doom::d_demo::demo_finalize(engine) {
+        if std::fs::write(&name, &bytes).is_err() {
+            eprintln!("doom-headless: failed to write demo {name}");
+        }
+    }
     plat.line(format!("E {}\n", plat.frame));
     list_files(plat, workdir, "");
 }
@@ -931,7 +939,7 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
         }
     }
 
-    finish(&mut plat.borrow_mut(), ".");
+    finish(&mut plat.borrow_mut(), ".", &mut engine);
     ExitCode::from(0)
 }
 
@@ -944,8 +952,13 @@ fn run_actions(engine: &mut Engine, actions: &[(i64, i32, i64, String)], frame: 
             continue;
         }
         match *kind {
-            1 => engine.i_error(&format!("save action unimplemented (slot {slot})")),
-            2 => engine.i_error(&format!("load action unimplemented (slot {slot})")),
+            1 => engine.g_save_game(*slot as i32, desc.as_bytes()),
+            2 => {
+                // The harness loads the slot's own save file:
+                // G_LoadGame(P_SaveGameFile(a->slot)) (harness.c).
+                let path = engine.p_save_game_file(*slot as i32);
+                engine.g_load_game(&path);
+            }
             3 => {
                 if engine.gamestate == GS_LEVEL {
                     engine.i_error("exitlevel action unimplemented (level play)");
