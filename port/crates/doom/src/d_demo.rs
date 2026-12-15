@@ -35,7 +35,14 @@
 //!   `demorecording` flipping to false and exit); else double the buffer
 //!   (`IncreaseDemoBuffer`, g_game.c:1926). The ref also checks the quit
 //!   key (`key_demo_quit = 'q'`, m_controls.c:112) at the top
-//!   (g_game.c:1960) and ends the recording — ported below.
+//!   (g_game.c:1960) and ends the recording — ported below. The write is a
+//!   dry run: the ref rewinds `demo_p` and re-reads the bytes through
+//!   `G_ReadDemoTiccmd` (g_game.c:2002) — **that readback is how `demo_p`
+//!   advances** past the ticcmd (+4 normal, +5 longtics) and it round-trips
+//!   `cmd` (non-longtics zeroes `angleturn`'s low byte, the lowres turn the
+//!   rest of G_Ticker then sees). Skipped, the recorder stays at the header
+//!   and the file comes out 14 B instead of header + 4×ntics + marker.
+//!   Ported via the shared reader `Engine::g_read_demo_ticcmd`.
 //! * `g_check_demo_status` — the RECORDING branch of `G_CheckDemoStatus`
 //!   (g_game.c:2290-2297): append the marker, write the file, free, clear
 //!   `demorecording`, then `I_Error("Demo %s recorded", demoname)` — the
@@ -207,9 +214,11 @@ pub fn g_begin_recording(e: &mut Engine) {
 }
 
 /// `G_WriteDemoTiccmd` (g_game.c:1956): append one ticcmd for one playing
-/// player, then apply the buffer policy. Called from `G_Ticker` only while
-/// `demorecording` (g_game.c:918-919).
-pub fn g_write_demo_ticcmd(e: &mut Engine, cmd: &TicCmd) {
+/// player, apply the buffer policy, then read the bytes back through
+/// `G_ReadDemoTiccmd` (g_game.c:2002) — the readback advances `demo_p` and
+/// round-trips `cmd` (`&mut` for that reason). Called from `G_Ticker` only
+/// while `demorecording` (g_game.c:918-919).
+pub fn g_write_demo_ticcmd(e: &mut Engine, cmd: &mut TicCmd) {
     // g_game.c:1960 — press q to end demo recording. The ref's
     // G_CheckDemoStatus I_Errors here, so the ticcmd below is never written;
     // the port ends the recording inline (marker + file + flag) and returns,
@@ -269,12 +278,20 @@ pub fn g_write_demo_ticcmd(e: &mut Engine, cmd: &TicCmd) {
         }
     }
 
-    // The ref re-reads the just-written bytes through G_ReadDemoTiccmd
-    // ("make SURE it is exactly the same", g_game.c:2002). That is a
-    // write-then-read symmetry check over memory the writer just filled —
-    // a no-op for file-backed recording (no compression, no encoding
-    // between write and read; the playback reader in game.rs is exercised
-    // by real playback runs instead). Skipped here.
+    // g_game.c:2002 — G_ReadDemoTiccmd (cmd), "make SURE it is exactly the
+    // same". The readback is not optional symmetry: the rewind above put
+    // demo_p back at demo_start, so this is how demo_p advances past the
+    // bytes just written, and it round-trips cmd — non-longtics zeroes
+    // angleturn's low byte (lowres turn), which the rest of G_Ticker then
+    // sees. The ref calls the same function over the same buffer, so the
+    // port calls the shared reader (game.rs g_read_demo_ticcmd).
+    //
+    // The reader's DEMOMARKER branch (g_game.c:1900) is unreachable here:
+    // demo_p points at the forwardmove byte just written, and no key
+    // produces -128; were it ever reached, the ref ends the recording at
+    // that spot and the shared reader's marker branch does the same via
+    // g_check_demo_status.
+    e.g_read_demo_ticcmd(cmd);
 }
 
 /// Outcome of one `G_CheckDemoStatus` call (g_game.c:2248).

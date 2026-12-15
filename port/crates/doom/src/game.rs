@@ -441,11 +441,14 @@ impl Engine {
                 self.g_read_demo_ticcmd(&mut cmd);
             }
             // G_WriteDemoTiccmd (g_game.c:919): while recording, the command
-            // goes into the demo buffer right after the playback read.
+            // goes into the demo buffer right after the playback read; the
+            // write's readback (g_game.c:2002) round-trips cmd — zeroing
+            // angleturn's low byte — so the cmd assigned to the player below
+            // is the recorded value, exactly as in the C (where cmd IS
+            // players[i].cmd).
             if self.demorecording {
-                crate::d_demo::g_write_demo_ticcmd(self, &cmd);
+                crate::d_demo::g_write_demo_ticcmd(self, &mut cmd);
             }
-            // G_WriteDemoTiccmd: demorecording is false here.
             if cmd.forwardmove as i32 > TURBOTHRESHOLD {
                 self.turbodetected[i] = true;
             }
