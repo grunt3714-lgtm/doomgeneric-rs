@@ -428,6 +428,8 @@ pub struct Engine {
     /// P_RadiusAttack (p_map.c).
     pub bombspot: Option<u32>,
     pub bombsource: Option<u32>,
+    /// `buttonlist[MAXBUTTONS]` (p_switch.c): running wall-switch timers.
+    pub buttonlist: [crate::p_spec::Button; crate::p_spec::MAXBUTTONS],
     pub bombdamage: i32,
     /// P_ChangeSector (p_map.c).
     pub crushchange: bool,
@@ -738,6 +740,7 @@ impl Engine {
             usething: None,
             bombspot: None,
             bombsource: None,
+            buttonlist: [crate::p_spec::Button::default(); crate::p_spec::MAXBUTTONS],
             bombdamage: 0,
             crushchange: false,
             nofit: false,

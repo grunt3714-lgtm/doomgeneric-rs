@@ -626,6 +626,12 @@ impl Engine {
         if origin >= 0 {
             let t = &self.thinkers[origin as usize];
             (t.x, t.y)
+        } else if origin <= crate::p_spec::BUTTON_ORIGIN_BASE {
+            // `&buttonlist[i].soundorg` read as a mobj: x = next slot's btimer,
+            // y = its padding (see `p_update_buttons`). Past the array: 0.
+            let i = (crate::p_spec::BUTTON_ORIGIN_BASE - origin) as usize;
+            let x = if i + 1 < crate::p_spec::MAXBUTTONS { self.buttonlist[i + 1].btimer } else { 0 };
+            (x, 0)
         } else {
             // The live sector data (with soundorg) lives in the loaded Level,
             // not the state-hash `self.sectors` view.

@@ -100,6 +100,42 @@ pub const SLOWDARK: i32 = 35;
 /// `p_spec.c:136`: vanilla limit on scrolling-wall linedefs.
 pub const MAXLINEANIMS: usize = 64;
 
+/// `MAXBUTTONS` / `BUTTONTIME` (p_spec.h).
+pub const MAXBUTTONS: usize = 16;
+pub const BUTTONTIME: i32 = 35;
+/// Sound-origin ids at or below this value mean "the soundorg pointer field
+/// of `buttonlist[BUTTON_ORIGIN_BASE - id]`" (see `p_update_buttons`).
+pub const BUTTON_ORIGIN_BASE: i32 = -100000;
+
+/// `button_t` (p_spec.h): bwhere_e where is 0 top / 1 middle / 2 bottom.
+#[derive(Clone, Copy, Default)]
+pub struct Button {
+    pub line: Option<usize>,
+    pub where_: i32,
+    pub btexture: [u8; 8],
+    pub btimer: i32,
+    pub soundorg: Option<usize>,
+}
+
+/// `alphSwitchList` (p_switch.c).
+pub const ALPH_SWITCH_LIST: [(&str, &str, i32); 40] = [
+    ("SW1BRCOM", "SW2BRCOM", 1), ("SW1BRN1", "SW2BRN1", 1), ("SW1BRN2", "SW2BRN2", 1),
+    ("SW1BRNGN", "SW2BRNGN", 1), ("SW1BROWN", "SW2BROWN", 1), ("SW1COMM", "SW2COMM", 1),
+    ("SW1COMP", "SW2COMP", 1), ("SW1DIRT", "SW2DIRT", 1), ("SW1EXIT", "SW2EXIT", 1),
+    ("SW1GRAY", "SW2GRAY", 1), ("SW1GRAY1", "SW2GRAY1", 1), ("SW1METAL", "SW2METAL", 1),
+    ("SW1PIPE", "SW2PIPE", 1), ("SW1SLAD", "SW2SLAD", 1), ("SW1STARG", "SW2STARG", 1),
+    ("SW1STON1", "SW2STON1", 1), ("SW1STON2", "SW2STON2", 1), ("SW1STONE", "SW2STONE", 1),
+    ("SW1STRTN", "SW2STRTN", 1),
+    ("SW1BLUE", "SW2BLUE", 2), ("SW1CMT", "SW2CMT", 2), ("SW1GARG", "SW2GARG", 2),
+    ("SW1GSTON", "SW2GSTON", 2), ("SW1HOT", "SW2HOT", 2), ("SW1LION", "SW2LION", 2),
+    ("SW1SATYR", "SW2SATYR", 2), ("SW1SKIN", "SW2SKIN", 2), ("SW1VINE", "SW2VINE", 2),
+    ("SW1WOOD", "SW2WOOD", 2),
+    ("SW1PANEL", "SW2PANEL", 3), ("SW1ROCK", "SW2ROCK", 3), ("SW1MET2", "SW2MET2", 3),
+    ("SW1WDMET", "SW2WDMET", 3), ("SW1BRIK", "SW2BRIK", 3), ("SW1MOD1", "SW2MOD1", 3),
+    ("SW1ZIM", "SW2ZIM", 3), ("SW1STON6", "SW2STON6", 3), ("SW1TEK", "SW2TEK", 3),
+    ("SW1MARB", "SW2MARB", 3), ("SW1SKULL", "SW2SKULL", 3),
+];
+
 impl Engine {
     /// `getNextSector` (`p_spec.c:250`): the sector on the other side of
     /// `line` from `sec`; `None` for one-sided lines.
@@ -1054,15 +1090,126 @@ impl Engine {
         }
     }
 
-    /// `P_ChangeSwitchTexture` (p_switch.c:194). C also swaps the side
-    /// texture through the switchlist number table, starts a button thinker
-    /// and plays a sound — none of which exist in the port and none of which
-    /// reach the state hash. The `line->special = 0` clear (when this is not
-    /// a button re-use) is the effect that propagates: it makes the line
-    /// one-shot.
+    /// `P_StartButton` (p_switch.c:143): start a button counting down till it
+    /// turns off.
+    fn p_start_button(&mut self, line: usize, where_: i32, texture: [u8; 8], time: i32) {
+        // See if button is already pressed
+        for i in 0..MAXBUTTONS {
+            if self.buttonlist[i].btimer != 0 && self.buttonlist[i].line == Some(line) {
+                return;
+            }
+        }
+        for i in 0..MAXBUTTONS {
+            if self.buttonlist[i].btimer == 0 {
+                let front = self.level.as_ref().unwrap().lines[line].frontsector;
+                self.buttonlist[i] = Button {
+                    line: Some(line),
+                    where_,
+                    btexture: texture,
+                    btimer: time,
+                    soundorg: front,
+                };
+                return;
+            }
+        }
+        crate::engine::i_error("P_StartButton: no button slots left!");
+    }
+
+    /// `P_ChangeSwitchTexture` (p_switch.c:194): flip the switch texture on
+    /// the line's front side, play the switch sound and start the button.
+    /// NB the C plays the sound at `buttonlist->soundorg`, i.e. slot 0's
+    /// origin (NULL unless slot 0 is running), not at the line.
     pub fn p_change_switch_texture(&mut self, line: usize, use_again: bool) {
         if !use_again {
             self.level.as_mut().unwrap().lines[line].special = 0;
+        }
+        let side0 = self.level.as_ref().unwrap().lines[line].sidenum[0] as usize;
+        let (tex_top, tex_mid, tex_bot) = {
+            let sd = &self.level.as_ref().unwrap().sides[side0];
+            (sd.toptexture, sd.midtexture, sd.bottomtexture)
+        };
+        let sound = if self.level.as_ref().unwrap().lines[line].special == 11 {
+            crate::info::sfx_swtchx
+        } else {
+            crate::info::sfx_swtchn
+        };
+        // The switch list (P_InitSwitchList): name1/name2 pairs allowed by the
+        // game mode, flattened as name1, name2, name1, name2, ...
+        let episode = if self.gamemode == crate::stubs::MODE_REGISTERED
+            || self.gamemode == crate::stubs::MODE_RETAIL
+        {
+            2
+        } else if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            3
+        } else {
+            1
+        };
+        let mut list: Vec<[u8; 8]> = Vec::new();
+        for (n1, n2, ep) in ALPH_SWITCH_LIST.iter() {
+            if *ep <= episode {
+                for n in [n1, n2] {
+                    let mut b = [0u8; 8];
+                    b[..n.len()].copy_from_slice(n.as_bytes());
+                    list.push(b);
+                }
+            }
+        }
+        for i in 0..list.len() {
+            let org = match self.buttonlist[0].soundorg {
+                Some(sec) => Self::sector_origin(sec),
+                None => -1,
+            };
+            if list[i] == tex_top {
+                self.s_start_sound(org, sound);
+                self.level.as_mut().unwrap().sides[side0].toptexture = list[i ^ 1];
+                if use_again {
+                    self.p_start_button(line, 0, list[i], BUTTONTIME);
+                }
+                return;
+            } else if list[i] == tex_mid {
+                self.s_start_sound(org, sound);
+                self.level.as_mut().unwrap().sides[side0].midtexture = list[i ^ 1];
+                if use_again {
+                    self.p_start_button(line, 1, list[i], BUTTONTIME);
+                }
+                return;
+            } else if list[i] == tex_bot {
+                self.s_start_sound(org, sound);
+                self.level.as_mut().unwrap().sides[side0].bottomtexture = list[i ^ 1];
+                if use_again {
+                    self.p_start_button(line, 2, list[i], BUTTONTIME);
+                }
+                return;
+            }
+        }
+    }
+
+    /// The button half of `P_UpdateSpecials` (p_spec.c:1128): count the
+    /// buttons down, restore the texture and play `sfx_swtchn`.
+    /// NB the C passes `&buttonlist[i].soundorg` (the ADDRESS of the pointer
+    /// field) as the sound origin, so `S_StartSound` reads `x`/`y` out of the
+    /// bytes that follow: with `sizeof(button_t) == 32` and `soundorg` at
+    /// offset 24, `x` is the next slot's `btimer` and `y` its padding (0).
+    pub fn p_update_buttons(&mut self) {
+        for i in 0..MAXBUTTONS {
+            if self.buttonlist[i].btimer != 0 {
+                self.buttonlist[i].btimer -= 1;
+                if self.buttonlist[i].btimer == 0 {
+                    let line = self.buttonlist[i].line.unwrap();
+                    let side0 = self.level.as_ref().unwrap().lines[line].sidenum[0] as usize;
+                    let tex = self.buttonlist[i].btexture;
+                    {
+                        let sd = &mut self.level.as_mut().unwrap().sides[side0];
+                        match self.buttonlist[i].where_ {
+                            0 => sd.toptexture = tex,
+                            1 => sd.midtexture = tex,
+                            _ => sd.bottomtexture = tex,
+                        }
+                    }
+                    self.s_start_sound(BUTTON_ORIGIN_BASE - i as i32, crate::info::sfx_swtchn);
+                    self.buttonlist[i] = Button::default();
+                }
+            }
         }
     }
 

@@ -94,6 +94,10 @@ impl Engine {
             Action::A_FireMissile => self.a_fire_missile(p),
             Action::A_FirePlasma => self.a_fire_plasma(p),
             Action::A_FireBFG => self.a_fire_bfg(p),
+            Action::A_BFGsound => self.a_bfg_sound(p),
+            Action::A_OpenShotgun2 => self.a_open_shotgun2(p),
+            Action::A_LoadShotgun2 => self.a_load_shotgun2(p),
+            Action::A_CloseShotgun2 => self.a_close_shotgun2(p),
             Action::A_Light0 => self.a_light(p, 0),
             Action::A_Light1 => self.a_light(p, 1),
             Action::A_Light2 => self.a_light(p, 2),
@@ -121,6 +125,10 @@ impl Engine {
     /// `P_BringUpWeapon` (p_pspr.c).
     pub fn p_bring_up_weapon(&mut self, player: u32) {
         let p = player as usize;
+        if self.players[p].readyweapon == WP_CHAINSAW {
+            let mo = self.players[p].mo.unwrap() as i32;
+            self.s_start_sound(mo, info::sfx_sawup);
+        }
         self.players[p].pendingweapon = info::WP_NOCHANGE;
         self.players[p].psprites[PS_WEAPON].sy = WEAPONBOTTOM;
         let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].upstate);
@@ -245,7 +253,7 @@ impl Engine {
             self.p_set_mobj_state(mo, S_PLAY);
         }
         if self.players[p].readyweapon == WP_CHAINSAW
-            && self.thinkers[mo as usize].state == info::S_PLAY as i32
+            && self.players[p].psprites[PS_WEAPON].state == Some(info::S_SAW)
         {
             self.s_start_sound(mo as i32, info::sfx_sawidl);
         }

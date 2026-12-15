@@ -860,6 +860,7 @@ impl Engine {
         }
         // P_UpdateSpecials is not ported yet (scrolling walls / active
         // plats / ceilings). P_RespawnSpecials then leveltime++.
+        self.p_update_buttons();
         self.p_respawn_specials();
         self.leveltime += 1;
     }
