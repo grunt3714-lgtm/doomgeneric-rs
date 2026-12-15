@@ -112,7 +112,11 @@ impl Engine {
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
         t.tics = self.state_tics[info.spawnstate as usize];
-        t.validcount = self.validcount;
+        // C P_SpawnMobj (p_mobj.c:532) never sets mobj->validcount — the
+        // field is only touched by the savegame archive and the renderer's
+        // line/sector scan cursors — so it stays at the zero-init default.
+        // Seeding it from the engine's global validcount (1) diverged every
+        // archived mobj record by one byte (save-009: 483 records).
         let idx = self.thinkers.len() as u32;
         self.thinkers.push(t);
         self.p_set_thing_position(idx);
@@ -858,8 +862,23 @@ impl Engine {
             }
             t += 1;
         }
-        // P_UpdateSpecials is not ported yet (scrolling walls / active
-        // plats / ceilings). P_RespawnSpecials then leveltime++.
+        // ANIMATE LINE SPECIALS (p_spec.c P_Ticker, p_spec.c:1124): a
+        // special-48 linedef scrolls its first side's textureoffset up one
+        // unit per tic. Ref indexes sides[sidenum[0]] unguarded; the guard
+        // only fires on a malformed map the C would read out of bounds on.
+        // (P_UpdateSpecials — moving plats/ceilings — is still not ported;
+        // it touches no archived state.) P_RespawnSpecials then leveltime++.
+        if let Some(lvl) = self.level.as_mut() {
+            for k in 0..self.numlinespecials as usize {
+                let li = self.linespeciallist[k];
+                if lvl.lines[li].special == 48 {
+                    let sn = lvl.lines[li].sidenum[0];
+                    if sn >= 0 {
+                        lvl.sides[sn as usize].textureoffset += crate::p_setup::FRACUNIT;
+                    }
+                }
+            }
+        }
         self.p_update_buttons();
         self.p_respawn_specials();
         self.leveltime += 1;

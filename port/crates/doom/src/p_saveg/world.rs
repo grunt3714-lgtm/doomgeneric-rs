@@ -91,8 +91,28 @@ pub fn archive_world(w: &mut SaveWriter, e: &Engine) {
     }
 
     // do lines (p_saveg.c:1506)
+    let secdump = std::env::var_os("DOOM1048_SECDUMP").is_some();
     for i in 0..level.numlines() {
         let li = &level.lines[i as usize];
+        if secdump {
+            eprint!("SECDUMP line {i} flags={} special={} tag={}", li.flags, li.special, li.tag);
+            for j in 0..2 {
+                if li.sidenum[j] == -1 {
+                    continue;
+                }
+                let si = &level.sides[li.sidenum[j] as usize];
+                eprint!(
+                    " | side {} off={} row={} top={} bot={} mid={}",
+                    li.sidenum[j],
+                    (si.textureoffset >> FRACBITS),
+                    (si.rowoffset >> FRACBITS),
+                    texture_num(&texnums, &si.toptexture),
+                    texture_num(&texnums, &si.bottomtexture),
+                    texture_num(&texnums, &si.midtexture)
+                );
+            }
+            eprintln!();
+        }
         w.write16(li.flags);
         w.write16(li.special);
         w.write16(li.tag);

@@ -499,14 +499,18 @@ impl Engine {
                 // AM_Ticker(); HU_Ticker(). ST_Ticker's only hash-relevant
                 // effect is st_randomnumber = M_Random() (st_stuff.c:928),
                 // which advances rndindex; the status bar itself is not
-                // ported. HU_Ticker uses no randomness and touches no hashed
-                // state, so it is elided. AM_Ticker is NOT elided: while the
-                // arrow-key pan increment m_paninc is set it forces
+                // ported. HU_Ticker is NOT elided: it consumes plr->message
+                // into the HUD buffer and clears the pointer (hu_stuff.c:419-
+                // 427), and that pointer is archived — eliding it left cheat
+                // and save messages stuck in the player record (save-009:
+                // writep(message) 1 vs ref 0). AM_Ticker is NOT elided: while
+                // the arrow-key pan increment m_paninc is set it forces
                 // followplayer = 0 (am_map.c:399 via AM_changeWindowLoc),
                 // which changes whether AM_Responder lets the arrow keys turn
                 // the player — a hashed effect on the player's angle.
                 self.random.m_random();
                 self.am_ticker();
+                self.hu_ticker();
             }
             GS_DEMOSCREEN => self.d_page_ticker(),
             GS_INTERMISSION => self.i_error("G_Ticker: WI_Ticker unimplemented"),
@@ -544,10 +548,29 @@ impl Engine {
         let mut w = SaveWriter::new();
         write_savegame_header(&mut w, self, &self.savedescription);
         archive_players(&mut w, self);
+        if std::env::var_os("DOOM1048_SECDUMP").is_some() {
+            eprintln!("SECDUMP players_end={}", w.len());
+        }
         crate::p_saveg::world::archive_world(&mut w, self);
+        if std::env::var_os("DOOM1048_SECDUMP").is_some() {
+            eprintln!("SECDUMP world_end={}", w.len());
+        }
         crate::p_saveg::mobj::archive_thinkers(&mut w, self);
+        if std::env::var_os("DOOM1048_SECDUMP").is_some() {
+            eprintln!("SECDUMP thinkers_end={}", w.len());
+        }
         crate::p_saveg::specials::archive_specials(&mut w, self);
+        if std::env::var_os("DOOM1048_SECDUMP").is_some() {
+            eprintln!("SECDUMP specials_end={}", w.len());
+        }
         write_savegame_eof(&mut w);
+
+        // Debug hook (DOOM1048_FULLDUMP=<path>): dump the COMPLETE archive
+        // buffer before the vanilla-cap truncation, so the port's bytes can
+        // be compared against the ref's exit-flushed temp.dsg.
+        if let Some(path) = std::env::var_os("DOOM1048_FULLDUMP") {
+            let _ = std::fs::write(&path, w.as_bytes());
+        }
 
         // g_game.c:1651-1656: the vanilla cap (default on; the harness
         // carries no config to turn it off). The ref I_ErrorS BEFORE the

@@ -262,15 +262,20 @@ fn read_mobj(r: &mut SaveReader) -> (Thinker, i32) {
 /// (Vec) order; non-mobj thinkers are silently skipped (the ref's `I_Error`
 /// is commented out, p_saveg.c:1608). Terminating tag byte `tc_end = 0`.
 pub fn archive_thinkers(w: &mut SaveWriter, e: &Engine) {
+    let mut n_records = 0usize;
     for t in &e.thinkers {
         if !t.is_mobj {
             // Non-mobj thinkers (specials, lazily-removed slots) are skipped
             // here — specials are archived by P_ArchiveSpecials.
             continue;
         }
+        n_records += 1;
         w.write8(TC_MOBJ);
         w.write_pad();
         write_mobj(w, t);
+    }
+    if std::env::var_os("DOOM1048_SECDUMP").is_some() {
+        eprintln!("SECDUMP mobj_records={n_records} mobj_bytes={}", w.len());
     }
     // Terminating marker (p_saveg.c:1612).
     w.write8(TC_END);

@@ -40,8 +40,9 @@ impl Engine {
         let mut state = state;
         loop {
             if state.is_none() {
+                // C P_SetPsprite (p_pspr.c:60): `if (!stnum) { psp->state =
+                // NULL; break; }` — the tics field is NOT touched here.
                 self.players[p].psprites[pos].state = None;
-                self.players[p].psprites[pos].tics = -1;
                 return;
             }
             let st = &STATES[state.unwrap() as usize];
@@ -642,8 +643,9 @@ impl Engine {
     pub fn p_setup_psprites(&mut self, player: u32) {
         let p = player as usize;
         for i in 0..NUMPSPRITES {
+            // C P_SetupPsprites (p_pspr.c:237) clears the state only; the
+            // tics field keeps its previous value (0 at level start).
             self.players[p].psprites[i].state = None;
-            self.players[p].psprites[i].tics = -1;
         }
         self.players[p].pendingweapon = self.players[p].readyweapon;
         self.p_bring_up_weapon(player);
@@ -653,14 +655,21 @@ impl Engine {
     pub fn p_move_psprites(&mut self, player: u32) {
         let p = player as usize;
         for i in 0..NUMPSPRITES {
-            if self.players[p].psprites[i].tics == -1 {
+            // C P_MovePsprites (p_pspr.c:205): the STATE gates activity (a
+            // null state is not active); within an active sprite, a tics
+            // count of -1 means "state never changes". Gating on tics == -1
+            // alone also decremented hidden sprites' tics, diverging the
+            // archived psp tics field (save-009: psp[1].tics -1 vs ref 0).
+            if self.players[p].psprites[i].state.is_none() {
                 continue;
             }
-            self.players[p].psprites[i].tics -= 1;
-            if self.players[p].psprites[i].tics == 0 {
-                let next = self.players[p].psprites[i].state.map(|s| STATES[s as usize].nextstate);
-                let next = if next == Some(S_NULL) { None } else { next };
-                self.p_set_psprite(i, next);
+            if self.players[p].psprites[i].tics != -1 {
+                self.players[p].psprites[i].tics -= 1;
+                if self.players[p].psprites[i].tics == 0 {
+                    let next = self.players[p].psprites[i].state.map(|s| STATES[s as usize].nextstate);
+                    let next = if next == Some(S_NULL) { None } else { next };
+                    self.p_set_psprite(i, next);
+                }
             }
         }
         // copy the weapon's offset onto the flash
