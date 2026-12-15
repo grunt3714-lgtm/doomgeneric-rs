@@ -1042,7 +1042,7 @@ impl Engine {
             .wrapping_sub(fixed_mul(24 * FRACUNIT, finecosine(an)));
         self.thinkers[fire as usize].y = self.thinkers[target as usize].y
             .wrapping_sub(fixed_mul(24 * FRACUNIT, finesine(an)));
-        self.p_radius_attack(fire, actor, 70);
+        self.p_radius_attack(fire, Some(actor), 70);
     }
 
     // ---- Mancubus ----
@@ -1224,14 +1224,14 @@ impl Engine {
     /// `A_Explode` (p_enemy.c).
     pub fn a_explode(&mut self, thingy: u32) {
         let target = self.thinkers[thingy as usize].target;
-        self.p_radius_attack(thingy, target.unwrap_or(thingy), 128);
+        self.p_radius_attack(thingy, target, 128);
     }
 
     // ---- bosses ----
 
     /// `CheckBossEnd` (p_enemy.c).
     fn check_boss_end(&self, motype: i32) -> bool {
-        if self.gameversion < crate::stubs::exe_ultimate {
+        if self.gameversion < crate::stubs::EXE_ULTIMATE {
             if self.gamemap != 8 {
                 return false;
             }

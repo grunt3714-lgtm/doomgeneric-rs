@@ -235,6 +235,7 @@ impl Engine {
                 self.thinkers[i].flags &= !MF_SKULLFLY;
                 self.thinkers[i].momx = 0;
                 self.thinkers[i].momy = 0;
+                self.thinkers[i].momz = 0;
                 let spawn = MOBJINFO[self.thinkers[i].type_ as usize].spawnstate;
                 self.p_set_mobj_state(mobj, spawn as u16);
             }
@@ -265,11 +266,10 @@ impl Engine {
                 xmove = 0;
                 ymove = 0;
             }
+            // P_TryMove already moved the thing (and a crossed teleport line
+            // may have moved it elsewhere); nothing else writes x/y here.
             if !self.p_try_move(mobj, ptryx, ptryy) {
                 self.move_blocked(mobj, &mut xmove, &mut ymove);
-            } else {
-                self.thinkers[i].x = ptryx;
-                self.thinkers[i].y = ptryy;
             }
             if xmove == 0 && ymove == 0 {
                 break;
@@ -401,7 +401,7 @@ impl Engine {
             }
         }
         if self.thinkers[i].z <= self.thinkers[i].floorz {
-            let bounce = self.gameversion >= crate::stubs::exe_ultimate;
+            let bounce = self.gameversion >= crate::stubs::EXE_ULTIMATE;
             if bounce && self.thinkers[i].flags & MF_SKULLFLY != 0 {
                 self.thinkers[i].momz = -self.thinkers[i].momz;
             }
@@ -555,14 +555,19 @@ impl Engine {
     /// `P_SpawnPlayerMissile` (p_mobj.c).
     pub fn p_spawn_player_missile(&mut self, source: u32, type_: u16) -> u32 {
         let si = source as usize;
-        let angle = self.thinkers[si].angle;
-        let slope = self.p_aim_line_attack(source, angle, 16 * 64 * FRACUNIT);
+        // see which target is to be aimed at
+        let mut an = self.thinkers[si].angle;
+        let mut slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
         if self.linetarget.is_none() {
-            let an = angle.wrapping_add(1 << 26);
-            let _ = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
+            an = an.wrapping_add(1 << 26);
+            slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
             if self.linetarget.is_none() {
-                let an2 = an.wrapping_sub(2 << 26);
-                let _ = self.p_aim_line_attack(source, an2, 16 * 64 * FRACUNIT);
+                an = an.wrapping_sub(2 << 26);
+                slope = self.p_aim_line_attack(source, an, 16 * 64 * FRACUNIT);
+            }
+            if self.linetarget.is_none() {
+                an = self.thinkers[si].angle;
+                slope = 0;
             }
         }
         let z = self.thinkers[si].z.wrapping_add(4 * 8 * FRACUNIT);
@@ -572,8 +577,8 @@ impl Engine {
             self.s_start_sound(th as i32, info.seesound);
         }
         self.thinkers[th as usize].target = Some(source);
-        self.thinkers[th as usize].angle = angle;
-        let an19 = angle >> ANGLETOFINESHIFT;
+        self.thinkers[th as usize].angle = an;
+        let an19 = an >> ANGLETOFINESHIFT;
         self.thinkers[th as usize].momx = fixed_mul(self.mobj_speed[type_ as usize], finecosine(an19));
         self.thinkers[th as usize].momy = fixed_mul(self.mobj_speed[type_ as usize], finesine(an19));
         self.thinkers[th as usize].momz = fixed_mul(self.mobj_speed[type_ as usize], slope);

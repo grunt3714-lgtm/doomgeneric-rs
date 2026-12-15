@@ -1049,6 +1049,9 @@ impl Engine {
         self.am_stopped = false;
         // AM_initVariables: automapactive = true (+ drawing state, not ported).
         self.automapactive = true;
+        // m_paninc.x = m_paninc.y = 0 (AM_initVariables)
+        self.am_paninc_x = 0;
+        self.am_paninc_y = 0;
     }
 
     /// `D_PostEvent` (d_event.c): append to the queue. The C queue is a fixed

@@ -181,7 +181,8 @@ impl Engine {
     /// the title screen.
     pub fn d_process_events(&mut self) {
         while let Some(ev) = self.d_pop_event() {
-            if self.m_responder(&ev) {
+            let menu = self.m_responder(&ev);
+            if menu {
                 continue;
             }
             self.g_responder(&ev);
@@ -256,7 +257,7 @@ pub const EXE_STRIKE: i32 = 12;
 
 /// `gameversion_t`'s `exe_ultimate` (d_main.h): the mobj-bounce threshold in
 /// `P_ZMovement` (`gameversion >= exe_ultimate`).
-pub const exe_ultimate: i32 = 12;
+pub const exe_ultimate: i32 = EXE_ULTIMATE;
 
 /// `gameversion_t`'s `exe_chex`: `P_KillMobj` skips its weapon drop on chex.
 pub const exe_chex: i32 = EXE_CHEX;

@@ -101,8 +101,9 @@ impl Engine {
         let yl = (self.tmbbox[BOXBOTTOM].wrapping_sub(ory).wrapping_sub(MAXRADIUS)) >> MAPBLOCKSHIFT;
         let yh =
             (self.tmbbox[BOXTOP].wrapping_sub(ory).wrapping_add(MAXRADIUS)) >> MAPBLOCKSHIFT;
-        for by in yl..=yh {
-            for bx in xl..=xh {
+        // C: for (bx..) for (by..) -- x is the OUTER loop.
+        for bx in xl..=xh {
+            for by in yl..=yh {
                 if !self.p_block_things_iterator(bx, by, BlockPit::StompThing) {
                     return false;
                 }
@@ -350,8 +351,8 @@ impl Engine {
             >> crate::p_setup::MAPBLOCKSHIFT;
         let yh = (y.wrapping_add(radius).wrapping_sub(ory).wrapping_add(crate::p_setup::MAXRADIUS))
             >> crate::p_setup::MAPBLOCKSHIFT;
-        for by in yl..=yh {
-            for bx in xl..=xh {
+        for bx in xl..=xh {
+            for by in yl..=yh {
                 if !self.p_block_things_iterator(bx, by, BlockPit::CheckThing) {
                     return false;
                 }
@@ -362,8 +363,8 @@ impl Engine {
         let xh = (x.wrapping_add(radius).wrapping_sub(orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
         let yl = (y.wrapping_sub(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
         let yh = (y.wrapping_add(radius).wrapping_sub(ory)) >> crate::p_setup::MAPBLOCKSHIFT;
-        for by in yl..=yh {
-            for bx in xl..=xh {
+        for bx in xl..=xh {
+            for by in yl..=yh {
                 if !self.p_block_lines_iterator(bx, by, BlockPit::CheckLine) {
                     return false;
                 }
@@ -423,13 +424,20 @@ impl Engine {
         self.thinkers[thing as usize].y = y;
         self.p_set_thing_position(thing);
         if flags & (info::MF_TELEPORT | info::MF_NOCLIP) == 0 {
-            let mut n = self.numspechit;
-            while n > 0 {
-                n -= 1;
-                let ld_idx = self.spechit[n as usize];
+            // C: while (numspechit--) { ... }  -- numspechit is a global that
+            // P_TeleportMove (inside a crossed teleport line) resets to 0, which
+            // ends this loop, and the side tests use the thing's CURRENT x/y.
+            loop {
+                let n = self.numspechit;
+                self.numspechit -= 1;
+                if n == 0 {
+                    break;
+                }
+                let ld_idx = self.spechit[self.numspechit as usize];
+                let (cx, cy) = (self.thinkers[thing as usize].x, self.thinkers[thing as usize].y);
                 let side = {
                     let lvl = self.level.as_ref().unwrap();
-                    p_point_on_line_side(lvl, x, y, &lvl.lines[ld_idx])
+                    p_point_on_line_side(lvl, cx, cy, &lvl.lines[ld_idx])
                 };
                 let oldside = {
                     let lvl = self.level.as_ref().unwrap();
@@ -962,13 +970,13 @@ impl Engine {
             return true;
         }
         if self.p_check_sight(thing, self.bombspot.unwrap()) {
-            self.p_damage_mobj(thing, Some(self.bombspot.unwrap()), Some(self.bombsource.unwrap()), self.bombdamage.wrapping_sub(dist));
+            self.p_damage_mobj(thing, Some(self.bombspot.unwrap()), self.bombsource, self.bombdamage.wrapping_sub(dist));
         }
         true
     }
 
     /// `P_RadiusAttack` (p_map.c).
-    pub fn p_radius_attack(&mut self, spot: u32, source: u32, damage: i32) {
+    pub fn p_radius_attack(&mut self, spot: u32, source: Option<u32>, damage: i32) {
         let dist = (damage + MAXRADIUS) << FRACBITS;
         let (sx, sy) = (self.thinkers[spot as usize].x, self.thinkers[spot as usize].y);
         let bm = &self.level.as_ref().unwrap().blockmap;
@@ -977,7 +985,7 @@ impl Engine {
         let yl = ((sy.wrapping_sub(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
         let yh = ((sy.wrapping_add(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
         self.bombspot = Some(spot);
-        self.bombsource = Some(source);
+        self.bombsource = source;
         self.bombdamage = damage;
         for by in yl..=yh {
             for bx in xl..=xh {
@@ -1031,8 +1039,8 @@ impl Engine {
             let s = &self.level.as_ref().unwrap().sectors[sector];
             [s.blockbox[0], s.blockbox[1], s.blockbox[2], s.blockbox[3]]
         };
-        for by in bb[1]..=bb[0] {
-            for bx in bb[2]..=bb[3] {
+        for bx in bb[2]..=bb[3] {
+            for by in bb[1]..=bb[0] {
                 self.p_block_things_iterator(bx, by, BlockPit::ChangeSector);
             }
         }
