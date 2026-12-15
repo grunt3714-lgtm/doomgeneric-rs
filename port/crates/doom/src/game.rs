@@ -697,9 +697,9 @@ impl Engine {
         self.playeringame[1] = false;
         self.playeringame[2] = false;
         self.playeringame[3] = false;
-        self.respawnparm = false;
-        self.fastparm = false;
-        self.nomonsters = false;
+        self.respawnparm = 0;
+        self.fastparm = 0;
+        self.nomonsters = 0;
         self.consoleplayer = 0;
         self.g_init_new(self.d_skill, self.d_episode, self.d_map);
         self.gameaction = GA_NOTHING;
@@ -844,7 +844,26 @@ impl Engine {
             self.sendsave = false;
             cmd.buttons = BT_SPECIAL | (BTS_SAVEGAME as u8) | ((self.savegameslot as u8) << 2);
         }
-        // lowres_turn is false (default config).
+        // G_BuildTiccmd tail (g_game.c:580-596): low-res turning. While a
+        // vanilla demo is being recorded, lowres_turn is set (!longtics) and
+        // the turn delta is rounded to the nearest 256-unit boundary with the
+        // error carried into the next tic, so small per-tic turns accumulate
+        // instead of being truncated away every tic. Ref's `carry` is a
+        // function-static that persists for the whole run; thread_local
+        // mirrors that. Without this block the recorded angleturn>>8 bytes
+        // differ from ref by +-1 whenever the carry rounds up (rec5.lmp,
+        // save-008: 11 bytes, ref = port+1).
+        if self.lowres_turn {
+            thread_local! {
+                static TURN_CARRY: std::cell::Cell<i16> =
+                    const { std::cell::Cell::new(0) };
+            }
+            TURN_CARRY.with(|carry| {
+                let desired = cmd.angleturn as i32 + carry.get() as i32;
+                cmd.angleturn = ((desired + 128) & 0xff00) as i16;
+                carry.set((desired - cmd.angleturn as i32) as i16);
+            });
+        }
     }
 
     /// `G_Responder` (g_game.c:~740).
@@ -1297,9 +1316,9 @@ impl Engine {
         let episode = next(&mut p) as i32;
         let map = next(&mut p) as i32;
         self.deathmatch = next(&mut p) as i32;
-        self.respawnparm = next(&mut p) != 0;
-        self.fastparm = next(&mut p) != 0;
-        self.nomonsters = next(&mut p) != 0;
+        self.respawnparm = next(&mut p) as i32;
+        self.fastparm = next(&mut p) as i32;
+        self.nomonsters = next(&mut p) as i32;
         self.consoleplayer = next(&mut p) as i32;
         for i in 0..MAXPLAYERS {
             self.playeringame[i] = next(&mut p) != 0;
@@ -1362,13 +1381,13 @@ impl Engine {
 
         self.random.clear(); // M_ClearRandom
 
-        if skill == 4 || self.respawnparm {
+        if skill == 4 || self.respawnparm != 0 {
             self.respawnmonsters = true; // sk_nightmare
         } else {
             self.respawnmonsters = false;
         }
 
-        if self.fastparm || (skill == 4 && self.gameskill != 4) {
+        if self.fastparm != 0 || (skill == 4 && self.gameskill != 4) {
             for i in crate::info::S_SARG_RUN1 as usize..=crate::info::S_SARG_PAIN2 as usize {
                 self.state_tics[i] >>= 1;
             }
@@ -1599,9 +1618,9 @@ impl Engine {
             self.playeringame[1] = false;
             self.playeringame[2] = false;
             self.playeringame[3] = false;
-            self.respawnparm = false;
-            self.fastparm = false;
-            self.nomonsters = false;
+            self.respawnparm = 0;
+            self.fastparm = 0;
+            self.nomonsters = 0;
             self.consoleplayer = 0;
 
             if self.singledemo {

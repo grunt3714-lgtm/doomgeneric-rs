@@ -581,7 +581,7 @@ impl Engine {
         }
         if self.thinkers[ai].flags & MF_JUSTATTACKED != 0 {
             self.thinkers[ai].flags &= !MF_JUSTATTACKED;
-            if self.gameskill != 4 && !self.fastparm {
+            if self.gameskill != 4 && self.fastparm == 0 {
                 self.p_new_chase_dir(actor);
             }
             return;
@@ -595,7 +595,7 @@ impl Engine {
             return;
         }
         if info.missilestate != S_NULL as i32 {
-            if self.gameskill < 4 && !self.fastparm && self.thinkers[ai].movecount != 0 {
+            if self.gameskill < 4 && self.fastparm == 0 && self.thinkers[ai].movecount != 0 {
                 // nomissile
             } else if self.p_check_missile_range(actor) {
                 self.p_set_mobj_state(actor, info.missilestate as u16);

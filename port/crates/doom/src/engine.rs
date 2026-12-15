@@ -90,7 +90,7 @@ pub struct Engine {
     pub gameaction: i32,
     pub gameskill: i32,
     /// `fastparm` (g_game.c): the -fast cheat / skill default.
-    pub fastparm: bool,
+    pub fastparm: i32,
     /// `states[].tics` and `mobjinfo[].speed` as G_InitNew's -fast / nightmare
     /// adjustment mutates them (the const tables hold the initial values).
     pub state_tics: Vec<i32>,
@@ -141,9 +141,13 @@ pub struct Engine {
     /// harness carries no config that would turn it off, so the save-size cap
     /// is active.
     pub vanilla_savegame_limit: bool,
-    /// `respawnparm` / `nomonsters` (g_game.c): set from the demo header.
-    pub respawnparm: bool,
-    pub nomonsters: bool,
+    /// `respawnparm` / `nomonsters` (g_game.c): the M_CheckParm argv index
+    /// (d_main.c:1246/1254), 0 when absent. The demo header stores and
+    /// restores that low byte (g_game.c:2091-2093, 2192-2194), so writing a
+    /// boolean diverges whenever the parm is present (rec5.lmp byte 5:
+    /// ref 8, port 1).
+    pub respawnparm: i32,
+    pub nomonsters: i32,
     /// `skyflatnum` / `skytexture` (r_main.c): set by `G_DoLoadLevel` /
     /// `G_InitNew`.
     pub skyflatnum: i32,
@@ -526,7 +530,7 @@ impl Engine {
             gamestate: GS_LEVEL,
             gameaction: GA_NOTHING,
             gameskill: 0,
-            fastparm: false,
+            fastparm: 0,
             state_tics: crate::info::STATES.iter().map(|s| s.tics).collect(),
             mobj_speed: crate::info::MOBJINFO.iter().map(|m| m.speed).collect(),
             gameepisode: 0,
@@ -565,8 +569,8 @@ impl Engine {
             demoend: 0,
             vanilla_demo_limit: false,
             vanilla_savegame_limit: true,
-            respawnparm: false,
-            nomonsters: false,
+            respawnparm: 0,
+            nomonsters: 0,
             skyflatnum: 0,
             skytexture: 0,
             starttime: 0,
@@ -985,9 +989,9 @@ impl Engine {
     /// play, so the parser records nothing observable here.
     fn parse_params(&mut self) {
         use crate::argv::{check_parm, check_parm_with_args};
-        self.nomonsters = check_parm(&self.args, "-nomonsters") > 0;
-        self.respawnparm = check_parm(&self.args, "-respawn") > 0;
-        self.fastparm = check_parm(&self.args, "-fast") > 0;
+        self.nomonsters = check_parm(&self.args, "-nomonsters") as i32;
+        self.respawnparm = check_parm(&self.args, "-respawn") as i32;
+        self.fastparm = check_parm(&self.args, "-fast") as i32;
 
         // get skill / episode / map from parms
         self.startskill = 2; // sk_medium

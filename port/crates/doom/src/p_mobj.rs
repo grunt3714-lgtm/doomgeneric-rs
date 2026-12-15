@@ -706,7 +706,7 @@ impl Engine {
         if self.deathmatch != 0 && MOBJINFO[i as usize].flags & info::MF_NOTDMATCH != 0 {
             return None;
         }
-        if self.nomonsters
+        if self.nomonsters != 0
             && (i == info::MT_SKULL as i32 || MOBJINFO[i as usize].flags & MF_COUNTKILL != 0)
         {
             return None;
