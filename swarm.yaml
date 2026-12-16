@@ -137,7 +137,6 @@ checks:
   # restores the pixel-for-pixel gate on these 8 cases as well.
   - id: diff-demo-video
     kind: metric
-    runner: ci
     required: false
     timeout_s: 3600
     determinism: {single_thread: true}
