@@ -400,6 +400,21 @@ impl Engine {
     /// Run one specials thinker's think function (dispatched from
     /// `p_ticker`, mirroring the C `thinker.function` call in
     /// `P_RunThinkers`).
+    /// `P_UpdateSpecials`' "ANIMATE LINE SPECIALS" loop (p_spec.c:1124):
+    /// special 48 scrolls the first column of its front side.
+    pub fn p_update_line_specials(&mut self) {
+        for k in 0..self.linespeciallist.len() {
+            let li = self.linespeciallist[k];
+            if let Some(lvl) = self.level.as_mut() {
+                if lvl.lines[li].special == 48 {
+                    let sn = lvl.lines[li].sidenum[0] as usize;
+                    lvl.sides[sn].textureoffset =
+                        lvl.sides[sn].textureoffset.wrapping_add(crate::p_setup::FRACUNIT);
+                }
+            }
+        }
+    }
+
     pub fn p_spec_thinker(&mut self, i: u32, kind: i32) {
         match kind {
             SPEC_LIGHTFLASH => self.t_light_flash(i),

@@ -414,6 +414,8 @@ impl Engine {
                 GA_LOADLEVEL => self.g_do_load_level(),
                 GA_PLAYDEMO => self.g_do_play_demo(),
                 GA_NEWGAME => self.g_do_new_game(),
+                GA_LOADGAME => self.g_do_load_game(),
+                GA_SAVEGAME => self.g_do_save_game(),
                 // ga_newgame (-warp / new game), save / load / level-exit /
                 // victory / screenshot are other tasks' engines (play, 1048,
                 // finale); none fires from an attract demo, so they are
@@ -462,7 +464,7 @@ impl Engine {
                         }
                     }
                     BTS_SAVEGAME => {
-                        if self.savedescription.is_empty() {
+                        if self.savedescription[0] == 0 {
                             // M_StringCopy(savedescription, "NET GAME", ...)
                             self.savedescription = [0u8; 32];
                             self.savedescription[..8].copy_from_slice(b"NET GAME");
@@ -497,6 +499,9 @@ impl Engine {
                 // the player — a hashed effect on the player's angle.
                 self.random.m_random();
                 self.am_ticker();
+                // HU_Ticker: consumes plr->message (the saved pointer field)
+                // and runs the message timeout; no hashed state.
+                self.hu_ticker();
             }
             GS_DEMOSCREEN => self.d_page_ticker(),
             GS_INTERMISSION => self.i_error("G_Ticker: WI_Ticker unimplemented"),
@@ -525,7 +530,7 @@ impl Engine {
         let n = desc.len().min(31);
         d[..n].copy_from_slice(&desc[..n]);
         self.savedescription = d;
-        self.gameaction = GA_SAVEGAME;
+        self.sendsave = true;
     }
 
     /// `G_DeferedInitNew` (g_game.c:1698).

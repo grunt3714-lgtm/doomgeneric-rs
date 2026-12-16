@@ -965,8 +965,11 @@ fn run_actions(engine: &mut Engine, actions: &[(i64, i32, i64, String)], frame: 
             continue;
         }
         match *kind {
-            1 => engine.i_error(&format!("save action unimplemented (slot {slot})")),
-            2 => engine.i_error(&format!("load action unimplemented (slot {slot})")),
+            1 => engine.g_save_game(*slot as i32, desc.as_bytes()),
+            2 => {
+                let name = engine.p_save_game_file(*slot as i32);
+                engine.g_load_game(&name);
+            }
             3 => {
                 if engine.gamestate == GS_LEVEL {
                     engine.i_error("exitlevel action unimplemented (level play)");

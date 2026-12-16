@@ -112,7 +112,6 @@ impl Engine {
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
         t.tics = self.state_tics[info.spawnstate as usize];
-        t.validcount = self.validcount;
         let idx = self.thinkers.len() as u32;
         self.thinkers.push(t);
         self.p_set_thing_position(idx);
@@ -860,6 +859,9 @@ impl Engine {
         }
         // P_UpdateSpecials is not ported yet (scrolling walls / active
         // plats / ceilings). P_RespawnSpecials then leveltime++.
+        // P_UpdateSpecials (p_spec.c:1093): animated flats/textures are
+        // renderer-only; the line specials scroll walls (special 48).
+        self.p_update_line_specials();
         self.p_update_buttons();
         self.p_respawn_specials();
         self.leveltime += 1;

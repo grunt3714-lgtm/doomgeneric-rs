@@ -40,8 +40,8 @@ impl Engine {
         let mut state = state;
         loop {
             if state.is_none() {
+                // object removed itself (tics keeps its stale value, as in C)
                 self.players[p].psprites[pos].state = None;
-                self.players[p].psprites[pos].tics = -1;
                 return;
             }
             let st = &STATES[state.unwrap() as usize];
@@ -643,7 +643,6 @@ impl Engine {
         let p = player as usize;
         for i in 0..NUMPSPRITES {
             self.players[p].psprites[i].state = None;
-            self.players[p].psprites[i].tics = -1;
         }
         self.players[p].pendingweapon = self.players[p].readyweapon;
         self.p_bring_up_weapon(player);
@@ -653,7 +652,9 @@ impl Engine {
     pub fn p_move_psprites(&mut self, player: u32) {
         let p = player as usize;
         for i in 0..NUMPSPRITES {
-            if self.players[p].psprites[i].tics == -1 {
+            if self.players[p].psprites[i].state.is_none()
+                || self.players[p].psprites[i].tics == -1
+            {
                 continue;
             }
             self.players[p].psprites[i].tics -= 1;
