@@ -592,17 +592,18 @@ impl Engine {
         if !self.p_check_position(mobj, x, y) {
             return;
         }
-        let old_z = if self.thinkers[mobj as usize].flags & MF_SPAWNCEILING != 0 {
-            ONCEILINGZ
-        } else {
-            ONFLOORZ
+        // C spawns the first fog at the dead thing's CURRENT sector floor
+        // height (p_mobj.c:404-406: `mobj->subsector->sector->floorheight`),
+        // not at ONFLOORZ/ONCEILINGZ — the fog's z is state-hashed.
+        let (old_x, old_y, old_ss) = {
+            let t = &self.thinkers[mobj as usize];
+            (t.x, t.y, t.subsector.unwrap() as usize)
         };
-        let fog = self.p_spawn_mobj(
-            self.thinkers[mobj as usize].x,
-            self.thinkers[mobj as usize].y,
-            old_z,
-            MT_TFOG,
-        );
+        let old_z = {
+            let lvl = self.level.as_ref().unwrap();
+            lvl.sectors[lvl.subsectors[old_ss].sector.unwrap() as usize].floorheight
+        };
+        let fog = self.p_spawn_mobj(old_x, old_y, old_z, MT_TFOG);
         self.s_start_sound(fog as i32, info::sfx_telept);
         // C spawns a second teleport fog at the NEW spot and starts the
         // teleport sound from it too (p_mobj.c:409-412), with the fog's z
