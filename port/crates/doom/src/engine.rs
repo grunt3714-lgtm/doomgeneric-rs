@@ -109,6 +109,10 @@ pub struct Engine {
     pub playeringame: [bool; MAXPLAYERS],
     pub players: Vec<Player>,
     pub turbodetected: [bool; MAXPLAYERS],
+    /// `forwardmove` / `sidemove` (g_game.c:156): the per-speed movement
+    /// tables; the -turbo parm scales them at start-up (d_main.c:1333).
+    pub forwardmove: [i32; 2],
+    pub sidemove: [i32; 2],
     pub consoleplayer: i32,
     pub displayplayer: i32,
     /// `localplayer` (0).
@@ -541,6 +545,8 @@ impl Engine {
             playeringame: [false; MAXPLAYERS],
             players: vec![Player::default(); MAXPLAYERS],
             turbodetected: [false; MAXPLAYERS],
+            forwardmove: [0x19, 0x32],
+            sidemove: [0x18, 0x28],
             consoleplayer: 0,
             displayplayer: 0,
             localplayer: 0,
@@ -1021,6 +1027,44 @@ impl Engine {
             }
             self.autostart = true;
         }
+
+        // -turbo (d_main.c:1333): scale the movement tables. The C uses plain
+        // M_CheckParm and then its own `p<myargc-1` guard, so a trailing
+        // -turbo still parses with the default 200. The DEH_printf line goes
+        // to stdout only (no trace).
+        let p = check_parm(&self.args, "-turbo");
+        if p > 0 {
+            let mut scale = 200;
+            if (p as usize + 1) < self.args.len() {
+                // C: if (p<myargc-1) scale = atoi(myargv[p+1]);
+                scale = atoi(&self.args[p as usize + 1]);
+            }
+            if scale < 10 {
+                scale = 10;
+            }
+            if scale > 400 {
+                scale = 400;
+            }
+            for i in 0..2 {
+                self.forwardmove[i] = self.forwardmove[i] * scale / 100;
+                self.sidemove[i] = self.sidemove[i] * scale / 100;
+            }
+        }
+
+        // -testcontrols (d_main.c:1727): autostart on E1M1; the function keys
+        // do nothing while it is set (M_Responder, m_menu.c:1428).
+        if check_parm(&self.args, "-testcontrols") > 0 {
+            self.startepisode = 1;
+            self.startmap = 1;
+            self.autostart = true;
+            self.testcontrols = true;
+        }
+
+        // -devparm (d_main.c:1271): developer mode; F1 (key_menu_help) takes
+        // a screenshot instead of opening the control panel (m_menu.c:1646).
+        // I_DisplayFPSDots is an empty stub in doomgeneric, and the DEH_printf
+        // of D_DEVSTR goes to stdout only.
+        self.devparm = check_parm(&self.args, "-devparm") > 0;
     }
 
     /// `D_FindIWAD(IWAD_MASK_DOOM, &gamemission)` (d_iwad.c:702). The title
@@ -1318,6 +1362,16 @@ impl Engine {
         self.v_restore_buffer();
         self.r_execute_set_view_size();
         self.d_start_game_loop();
+
+        // d_main.c:453: `-testcontrols` pins wipegamestate to the current
+        // gamestate, which suppresses the startup melt wipe in D_Display.
+        // That wipe is not rendering-only here: its loop burns harness clock
+        // through I_Sleep (d_main.c:311-320), so without this the first
+        // frames run catch-up tics on a shifted clock. With it, the tic
+        // phase stays on the clean period-2 schedule.
+        if self.testcontrols {
+            self.wipegamestate = self.gamestate;
+        }
 
         // The main game loop: the harness calls doomgeneric_Tick per frame.
         self.doomgeneric_tick();

@@ -35,7 +35,10 @@ pub const GS_INTERMISSION: i32 = 1;
 pub const GS_FINALE: i32 = 2;
 pub const GS_DEMOSCREEN: i32 = 3;
 
-// doomdef.h:60 gameaction
+// doomdef.h:58 gameaction. Note ga_victory (7) sits between ga_completed
+// and ga_worlddone — dropping it shifts worlddone/screenshot down one, and
+// gameaction is visible to the state hash (diff-flags -devparm F1 catches
+// exactly that: ga_screenshot lingers one frame on a build-only frame).
 pub const GA_NOTHING: i32 = 0;
 pub const GA_LOADLEVEL: i32 = 1;
 pub const GA_NEWGAME: i32 = 2;
@@ -43,8 +46,9 @@ pub const GA_LOADGAME: i32 = 3;
 pub const GA_SAVEGAME: i32 = 4;
 pub const GA_PLAYDEMO: i32 = 5;
 pub const GA_COMPLETED: i32 = 6;
-pub const GA_WORLDONE: i32 = 7;
-pub const GA_SCREENSHOT: i32 = 8;
+pub const GA_VICTORY: i32 = 7;
+pub const GA_WORLDDONE: i32 = 8;
+pub const GA_SCREENSHOT: i32 = 9;
 
 // d_player.h playerstate
 pub const PST_LIVE: i32 = 0;
@@ -416,10 +420,18 @@ impl Engine {
                 GA_NEWGAME => self.g_do_new_game(),
                 GA_LOADGAME => self.g_do_load_game(),
                 GA_SAVEGAME => self.g_do_save_game(),
+                GA_SCREENSHOT => {
+                    // g_game.c:894: V_ScreenShot("DOOM%02i.%s"), the "screen
+                    // shot" message, and the action clears.
+                    self.v_screen_shot();
+                    let cp = self.consoleplayer as usize;
+                    self.players[cp].message = Some("screen shot".to_string());
+                    self.gameaction = GA_NOTHING;
+                }
                 // ga_newgame (-warp / new game), save / load / level-exit /
-                // victory / screenshot are other tasks' engines (play, 1048,
-                // finale); none fires from an attract demo, so they are
-                // marked rather than guessed.
+                // victory are other tasks' engines (play, 1048, finale); none
+                // fires from an attract demo, so they are marked rather than
+                // guessed.
                 _ => self.i_error("G_Ticker: gameaction unimplemented (level play)"),
             }
         }
@@ -515,6 +527,72 @@ impl Engine {
         self.gameaction = GA_SCREENSHOT;
     }
 
+    /// `V_ScreenShot` (v_video.c:791): save the current screen as the first
+    /// free DOOMnn.pcx in the working directory. The harness build has no
+    /// libpng, so the extension is always "pcx".
+    pub fn v_screen_shot(&mut self) {
+        let mut name = String::new();
+        let mut found = false;
+        for i in 0..100usize {
+            let cand = format!("DOOM{i:02}.pcx");
+            if !crate::argv::file_exists(&cand) {
+                name = cand;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            self.i_error("V_ScreenShot: Couldn't create a PCX");
+        }
+        // W_CacheLumpName (DEH_String("PLAYPAL"), PU_CACHE)
+        let lump =
+            self.wads.cache_lump_name(crate::stubs::PLAYPAL.as_bytes(), crate::w_wad::PU_CACHE);
+        let len = self.wads.lump_length(lump);
+        let palette = self.wads.lump_data(lump)[..len.max(0) as usize].to_vec();
+        // I_VideoBuffer, SCREENWIDTH*SCREENHEIGHT
+        let data = self.video.screen.clone();
+        self.write_pcx_file(&name, &data, &palette);
+    }
+
+    /// `WritePCXfile` (v_video.c:653): the 128-byte PCX header, the image
+    /// RLE-packed (every byte with both top bits set gets a 0xc1 prefix),
+    /// then the 0x0c palette marker and the 768 palette bytes.
+    fn write_pcx_file(&self, path: &str, data: &[u8], palette: &[u8]) {
+        let w = crate::video::SCREENWIDTH as u16;
+        let h = crate::video::SCREENHEIGHT as u16;
+        let mut buf: Vec<u8> = Vec::with_capacity(data.len() * 2 + 1000);
+        buf.push(0x0a); // manufacturer: PCX id
+        buf.push(5); // version: 256 colors
+        buf.push(1); // encoding
+        buf.push(8); // bits_per_pixel: 256 color
+        buf.extend_from_slice(&0u16.to_le_bytes()); // xmin
+        buf.extend_from_slice(&0u16.to_le_bytes()); // ymin
+        buf.extend_from_slice(&(w - 1).to_le_bytes()); // xmax
+        buf.extend_from_slice(&(h - 1).to_le_bytes()); // ymax
+        buf.extend_from_slice(&w.to_le_bytes()); // hres
+        buf.extend_from_slice(&h.to_le_bytes()); // vres
+        buf.extend_from_slice(&[0u8; 48]); // palette (reserved)
+        buf.push(0); // reserved
+        buf.push(1); // color_planes: chunky image
+        buf.extend_from_slice(&w.to_le_bytes()); // bytes_per_line
+        buf.extend_from_slice(&2u16.to_le_bytes()); // palette_type
+        buf.extend_from_slice(&[0u8; 58]); // filler
+        for &b in data {
+            if (b & 0xc0) != 0xc0 {
+                buf.push(b);
+            } else {
+                buf.push(0xc1);
+                buf.push(b);
+            }
+        }
+        buf.push(0x0c); // palette ID byte
+        for i in 0..768 {
+            buf.push(*palette.get(i).unwrap_or(&0));
+        }
+        // M_WriteFile: the C does not check the result here.
+        let _ = std::fs::write(path, &buf);
+    }
+
     /// `G_LoadGame` (g_game.c:1539): the title path only sets the flag.
     pub fn g_load_game(&mut self, name: &str) {
         let bytes = name.as_bytes();
@@ -579,8 +657,6 @@ impl Engine {
         const KEY_USE: usize = 0xa2;
         const KEY_STRAFE: usize = 0x80 + 0x38; // KEY_RALT
         const KEY_SPEED: usize = 0x80 + 0x36; // KEY_RSHIFT
-        const FORWARDMOVE: [i32; 2] = [0x19, 0x32];
-        const SIDEMOVE: [i32; 2] = [0x18, 0x28];
         const ANGLETURN: [i32; 3] = [640, 1280, 320];
         const SLOWTURNTICS: i32 = 6;
         const BT_WEAPONSHIFT: u8 = 3;
@@ -607,16 +683,16 @@ impl Engine {
 
         if strafe {
             if k(self, KEY_RIGHT) {
-                side += SIDEMOVE[speed];
+                side += self.sidemove[speed];
             }
             if k(self, KEY_LEFT) {
-                side -= SIDEMOVE[speed];
+                side -= self.sidemove[speed];
             }
             if self.joyxmove > 0 {
-                side += SIDEMOVE[speed];
+                side += self.sidemove[speed];
             }
             if self.joyxmove < 0 {
-                side -= SIDEMOVE[speed];
+                side -= self.sidemove[speed];
             }
         } else {
             if k(self, KEY_RIGHT) {
@@ -634,22 +710,22 @@ impl Engine {
         }
 
         if k(self, KEY_UP) {
-            forward += FORWARDMOVE[speed];
+            forward += self.forwardmove[speed];
         }
         if k(self, KEY_DOWN) {
-            forward -= FORWARDMOVE[speed];
+            forward -= self.forwardmove[speed];
         }
         if self.joyymove < 0 {
-            forward += FORWARDMOVE[speed];
+            forward += self.forwardmove[speed];
         }
         if self.joyymove > 0 {
-            forward -= FORWARDMOVE[speed];
+            forward -= self.forwardmove[speed];
         }
         if k(self, KEY_STRAFELEFT) || self.joystrafemove < 0 {
-            side -= SIDEMOVE[speed];
+            side -= self.sidemove[speed];
         }
         if k(self, KEY_STRAFERIGHT) || self.joystrafemove > 0 {
-            side += SIDEMOVE[speed];
+            side += self.sidemove[speed];
         }
 
         // buttons
@@ -680,7 +756,7 @@ impl Engine {
         self.mousex = 0;
         self.mousey = 0;
 
-        let maxplmove = FORWARDMOVE[1];
+        let maxplmove = self.forwardmove[1];
         forward = forward.clamp(-maxplmove, maxplmove);
         side = side.clamp(-maxplmove, maxplmove);
 
@@ -1357,7 +1433,13 @@ impl Engine {
         self.sendpause = false;
         self.sendsave = false;
         self.paused = false;
-        // testcontrols is false in the harness cases; no message is set.
+        // g_game.c:669: testcontrols greets the player. The message is
+        // drawn only (HU), so no trace line sees it, but the parity is
+        // cheap and the -testcontrols flags cases do reach here.
+        if self.testcontrols {
+            let cp = self.consoleplayer as usize;
+            self.players[cp].message = Some("Press escape to quit.".to_string());
+        }
     }
 
     /// `G_PlayerReborn` (g_game.c:1072): arm a player with the starting
