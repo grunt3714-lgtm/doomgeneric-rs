@@ -125,6 +125,8 @@ pub struct Engine {
     pub demorecording: bool,
     pub longtics: bool,
     pub lowres_turn: bool,
+    /// g_game.c G_BuildTiccmd's `static signed short carry`.
+    pub lowres_carry: i16,
     pub demoplayback: bool,
     pub netdemo: bool,
     pub singledemo: bool,
@@ -552,6 +554,7 @@ impl Engine {
             demorecording: false,
             longtics: false,
             lowres_turn: false,
+            lowres_carry: 0,
             demoplayback: false,
             netdemo: false,
             singledemo: false,
@@ -997,6 +1000,12 @@ impl Engine {
             self.startmap = 1;
             self.autostart = true;
         }
+        let p = check_parm_with_args(&self.args, "-record", 1);
+        if p > 0 {
+            let name = self.args[p as usize + 1].clone();
+            self.g_record_demo(&name);
+            self.autostart = true;
+        }
         let p = check_parm_with_args(&self.args, "-warp", 1);
         if p > 0 {
             let p = p as usize;
@@ -1293,6 +1302,9 @@ impl Engine {
     /// the view setup, the loop start — then frame 0's single Tick. The
     /// harness drives every later frame.
     fn d_doom_loop(&mut self) {
+        if self.demorecording {
+            self.g_begin_recording();
+        }
         self.try_run_tics();
 
         // I_SetWindowTitle(gamedescription) — the T line.
@@ -1617,7 +1629,7 @@ const IWADS: [(&str, i32); 14] = [
     ("strife1.wad", MISSION_STRIFE),
 ];
 /// C `atoi`: optional leading whitespace and sign, then decimal digits.
-fn atoi(s: &str) -> i32 {
+pub(crate) fn atoi(s: &str) -> i32 {
     let t = s.trim_start();
     let (neg, t) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),

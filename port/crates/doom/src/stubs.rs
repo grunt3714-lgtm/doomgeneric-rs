@@ -22,7 +22,23 @@ use crate::Platform;
 /// `S_Shutdown`'s platform calls emit no trace lines.
 pub fn i_error(msg: &str) -> ! {
     eprintln!("I_Error: {msg}");
+    // The C's exit() runs the harness's atexit(finish): the E and G lines.
+    let hook = EXIT_HOOK.with(|h| h.borrow_mut().take());
+    if let Some(mut f) = hook {
+        f();
+    }
     std::process::exit(255);
+}
+
+thread_local! {
+    static EXIT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Register what runs when the engine exits through `I_Error` (the test
+/// runner's `atexit` handler in harness.c).
+pub fn set_exit_hook(f: Box<dyn FnMut()>) {
+    EXIT_HOOK.with(|h| *h.borrow_mut() = Some(f));
 }
 
 /// `R_VideoErase` (r_draw.c:919): copies `count` bytes at `ofs` from
@@ -35,7 +51,16 @@ pub fn r_video_erase(_ofs: usize, _count: i32) {}
 impl Engine {
     /// Method form of [`i_error`] (the C calls it as a plain function).
     pub fn i_error(&self, msg: &str) -> ! {
-        i_error(msg)
+        // harness.c's finish(): a demo still being recorded is written
+        // (end marker included) before the trace is closed.
+        eprintln!("I_Error: {msg}");
+        self.write_demo_file();
+        EXIT_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+        std::process::exit(255)
     }
 
     /// `I_Quit` (i_system.c:246): runs the exit functions, then — with

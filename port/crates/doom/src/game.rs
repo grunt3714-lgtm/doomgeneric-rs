@@ -433,7 +433,9 @@ impl Engine {
             if self.demoplayback {
                 self.g_read_demo_ticcmd(&mut cmd);
             }
-            // G_WriteDemoTiccmd: demorecording is false here.
+            if self.demorecording {
+                self.g_write_demo_ticcmd(&mut cmd);
+            }
             if cmd.forwardmove as i32 > TURBOTHRESHOLD {
                 self.turbodetected[i] = true;
             }
@@ -690,7 +692,14 @@ impl Engine {
             self.sendsave = false;
             cmd.buttons = BT_SPECIAL | (BTS_SAVEGAME as u8) | ((self.savegameslot as u8) << 2);
         }
-        // lowres_turn is false (default config).
+        // low-res turning (g_game.c:580)
+        if self.lowres_turn {
+            let desired_angleturn = cmd.angleturn.wrapping_add(self.lowres_carry);
+            // round angleturn to the nearest 256 unit boundary
+            cmd.angleturn = (desired_angleturn.wrapping_add(128) as u16 & 0xff00) as i16;
+            // carry forward the error from the reduced resolution
+            self.lowres_carry = desired_angleturn.wrapping_sub(cmd.angleturn);
+        }
     }
 
     /// `G_Responder` (g_game.c:~740).
@@ -1460,10 +1469,111 @@ impl Engine {
         }
 
         if self.demorecording {
-            // Recording: append the end marker and write the demo file. The
-            // harness cases never record; marked rather than guessed.
-            self.i_error("G_CheckDemoStatus: demo recording unimplemented");
+            // *demo_p++ = DEMOMARKER; M_WriteFile (demoname, ...)
+            self.write_demo_file();
+            self.demorecording = false;
+            let msg = format!("Demo {} recorded", self.demoname);
+            self.i_error(&msg);
         }
+    }
+
+    /// The demo being recorded: `DEMOMARKER` appended, then
+    /// `M_WriteFile(demoname, demobuffer, demo_p - demobuffer)`. Also what
+    /// the harness's `finish` does for a run that ends while recording.
+    pub fn write_demo_file(&self) {
+        if !self.demorecording {
+            return;
+        }
+        let end = self.demo_p.min(self.demobuffer.len());
+        let mut data = self.demobuffer[..end].to_vec();
+        data.push(0x80); // DEMOMARKER
+        let _ = std::fs::write(&self.demoname, &data);
+    }
+
+    /// `G_RecordDemo` (g_game.c:2010).
+    pub fn g_record_demo(&mut self, name: &str) {
+        self.usergame = false;
+        self.demoname = format!("{name}.lmp");
+        let mut maxsize: usize = 0x20000;
+        let p = crate::argv::check_parm_with_args(&self.args, "-maxdemo", 1);
+        if p > 0 {
+            let v = crate::engine::atoi(&self.args[p as usize + 1]);
+            maxsize = (v as i64).wrapping_mul(1024) as usize;
+        }
+        self.demobuffer = vec![0u8; maxsize];
+        self.demo_p = 0;
+        self.demoend = maxsize;
+        self.demorecording = true;
+    }
+
+    /// `G_BeginRecording` (g_game.c:2058).
+    pub fn g_begin_recording(&mut self) {
+        self.longtics = crate::argv::check_parm(&self.args, "-longtics") != 0;
+        // If not recording a longtics demo, record in low res
+        self.lowres_turn = !self.longtics;
+        self.demo_p = 0;
+        let mut head: Vec<u8> = Vec::new();
+        // Save the right version code for this demo
+        if self.longtics {
+            head.push(111); // DOOM_191_VERSION
+        } else {
+            head.push(self.g_vanilla_version_code() as u8);
+        }
+        head.push(self.gameskill as u8);
+        head.push(self.gameepisode as u8);
+        head.push(self.gamemap as u8);
+        head.push(self.deathmatch as u8);
+        // the C stores M_CheckParm's argv index, not a boolean
+        head.push(if self.respawnparm { crate::argv::check_parm(&self.args, "-respawn") as u8 } else { 0 });
+        // the C stores M_CheckParm's argv index, not a boolean
+        head.push(if self.fastparm { crate::argv::check_parm(&self.args, "-fast") as u8 } else { 0 });
+        // the C stores M_CheckParm's argv index, not a boolean
+        head.push(if self.nomonsters { crate::argv::check_parm(&self.args, "-nomonsters") as u8 } else { 0 });
+        head.push(self.consoleplayer as u8);
+        for i in 0..MAXPLAYERS {
+            head.push(self.playeringame[i] as u8);
+        }
+        for b in head {
+            self.demobuffer[self.demo_p] = b;
+            self.demo_p += 1;
+        }
+    }
+
+    /// `G_WriteDemoTiccmd` (g_game.c:1956).
+    pub fn g_write_demo_ticcmd(&mut self, cmd: &mut TicCmd) {
+        const KEY_DEMO_QUIT: usize = b'q' as usize;
+        if self.gamekeydown[KEY_DEMO_QUIT] {
+            // press q to end demo recording
+            self.g_check_demo_status();
+        }
+
+        let demo_start = self.demo_p;
+        let mut put = |s: &mut Self, b: u8| {
+            if s.demo_p < s.demobuffer.len() {
+                s.demobuffer[s.demo_p] = b;
+            }
+            s.demo_p += 1;
+        };
+        put(self, cmd.forwardmove as u8);
+        put(self, cmd.sidemove as u8);
+        if self.longtics {
+            put(self, (cmd.angleturn & 0xff) as u8);
+            put(self, ((cmd.angleturn >> 8) & 0xff) as u8);
+        } else {
+            put(self, (cmd.angleturn >> 8) as u8);
+        }
+        put(self, cmd.buttons);
+
+        // reset demo pointer back
+        self.demo_p = demo_start;
+
+        if self.demo_p + 16 > self.demoend {
+            // vanilla_demo_limit is on by default: no more space
+            self.g_check_demo_status();
+            return;
+        }
+
+        self.g_read_demo_ticcmd(cmd); // make SURE it is exactly the same
     }
 }
 
