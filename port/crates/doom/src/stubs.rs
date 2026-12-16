@@ -171,13 +171,9 @@ impl Engine {
 
     // ---- level-play subsystem inits (silent at the title screen) ----
 
-    /// `R_Init` (r_main.c): the C loads texture lumps and sets
-    /// `setsizeneeded`; nothing it produces is read before the first
-    /// `GS_LEVEL` frame, which the title screen never reaches. The port's
-    /// stub leaves `setsizeneeded` false — `D_Display`'s first-call block is
-    /// then skipped, which is unobservable either way (it only re-runs
-    /// `R_ExecuteSetViewSize` and resets `oldgamestate`, both no-ops here).
-    pub fn r_init(&mut self) {}
+    // `R_Init` (r_main.c) lives in r_data.rs: it now runs `R_InitData` (the
+    // renderer's data caches) and then `R_InitTextureMapping`. The caches are
+    // not read by the simulation, so the title trace is unchanged.
 
     /// `R_ExecuteSetViewSize` (r_main.c): computes the view size and clears
     /// `setsizeneeded`. The size variables are read by the renderer and by
