@@ -8,15 +8,19 @@
 
 use crate::engine::Engine;
 use crate::m_fixed::{fixed_div, fixed_mul};
-use crate::p_setup::{Level, NF_SUBSECTOR};
+use crate::p_setup::{Level, FRACUNIT, NF_SUBSECTOR};
 use crate::tables::FINETANGENT;
 use crate::tables_math::{finesine, finecosine, slope_div, ANG90, ANG180, ANG270, FINEANGLES, FINEMASK};
 
 /// `FIELDOFVIEW` (r_main.c).
 pub const FIELDOFVIEW: i32 = 2048;
-/// `SCREENWIDTH` / `SCREENHEIGHT` (v_video.c): the port's RESX/RESY.
-pub const SCREENWIDTH: i32 = 640;
-pub const SCREENHEIGHT: i32 = 400;
+/// `SCREENWIDTH` / `SCREENHEIGHT` (i_video.h:27-28): the PLAY-FIELD size —
+/// not the platform framebuffer (640x400; `video.rs` 2x-nearest-scales the
+/// 320x200 screen into it). These were 640/400 here, which doubled
+/// `viewwidth`/`viewheight`/`viewwindow*` and oversize-d the `xtoviewangle`
+/// table; latent until task 1908 (M1) made them live.
+pub const SCREENWIDTH: i32 = 320;
+pub const SCREENHEIGHT: i32 = 200;
 
 impl Engine {
     /// `R_PointOnSide` (r_main.c): 0 = front, 1 = back of a node dividing line.
@@ -141,18 +145,62 @@ impl Engine {
         fixed_div(dx, finesine(angle as i32))
     }
 
-    /// `R_InitTextureMapping` (r_main.c): the view-angle <-> screen-x tables.
+    /// `R_InitTextureMapping` (r_main.c:538-608): the view-angle <-> screen-x
+    /// tables. `viewwidth` must be set first (R_ExecuteSetViewSize) — the
+    /// clamps and the `xtoviewangle` scan are in play-field columns.
     pub fn r_init_texture_mapping(&mut self) {
-        let focallength = fixed_div(self.centerxfrac, FINETANGENT[(FINEANGLES / 4 + FIELDOFVIEW / 2) as usize] as i32);
+        let focallength =
+            fixed_div(self.centerxfrac, FINETANGENT[(FINEANGLES / 4 + FIELDOFVIEW / 2) as usize]);
         self.viewangletox.resize((FINEANGLES / 2) as usize, 0);
         self.xtoviewangle.resize((SCREENWIDTH + 1) as usize, 0);
+
+        // Fill viewangletox: the screen column each fine angle maps to,
+        // clamped to [-1, viewwidth+1] (r_main.c:556-573).
         for i in 0..(FINEANGLES / 2) as usize {
-            self.viewangletox[i] =
-                ((focallength * (FINETANGENT[i as usize] as i32)) >> FRACBITS_SHIFT) + self.centerx;
+            let fine = FINETANGENT[i];
+            let t;
+            if fine > 2 * FRACUNIT {
+                t = -1;
+            } else if fine < -(2 * FRACUNIT) {
+                t = self.viewwidth + 1;
+            } else {
+                let tmp = fixed_mul(fine, focallength);
+                // C: (centerxfrac - t + FRACUNIT-1) >> FRACBITS — the
+                // arithmetic shift on a negative fixed is intentional.
+                let mut v = (self.centerxfrac - tmp + FRACUNIT - 1) >> FRACBITS_SHIFT;
+                if v < -1 {
+                    v = -1;
+                }
+                if v > self.viewwidth + 1 {
+                    v = self.viewwidth + 1;
+                }
+                t = v;
+            }
+            self.viewangletox[i] = t;
         }
-        for x in 0..(SCREENWIDTH + 1) as usize {
-            self.xtoviewangle[x] = self.viewangletox.get(x).copied().unwrap_or(0);
+
+        // xtoviewangle[x] = the fine angle of the first column that is <= x.
+        // The scan runs BEFORE the fencepost fixup below — order matters.
+        for x in 0..=(self.viewwidth as usize) {
+            let mut i = 0usize;
+            while self.viewangletox[i] > x as i32 {
+                i += 1;
+            }
+            // C: (i<<ANGLETOFINESHIFT)-ANG90 — wraps in angle_t.
+            self.xtoviewangle[x] = ((i as i32) << 19).wrapping_sub(ANG90 as i32);
         }
+
+        // Take out the fencepost cases (r_main.c:592-601). C computes `t`
+        // twice in this loop and never reads it — dead; only the fixup
+        // matters, and it is ported.
+        for i in 0..(FINEANGLES / 2) as usize {
+            if self.viewangletox[i] == -1 {
+                self.viewangletox[i] = 0;
+            } else if self.viewangletox[i] == self.viewwidth + 1 {
+                self.viewangletox[i] = self.viewwidth;
+            }
+        }
+
         self.clipangle = self.xtoviewangle[0];
     }
 
@@ -193,15 +241,76 @@ impl Engine {
         self.viewy = self.thinkers[mo as usize].y;
         self.viewangle = self.thinkers[mo as usize].angle.wrapping_add(self.viewangleoffset);
         self.viewz = self.players[player as usize].viewz;
+        // C: extralight = player->extralight; (r_main.c:843) — consumed by
+        // the M3 light-table block.
+        self.extralight = self.players[player as usize].extralight;
         self.viewsin = finesine((self.viewangle >> 19) as i32);
         self.viewcos = finecosine((self.viewangle >> 19) as i32);
         self.framecount += 1;
         self.validcount += 1;
+        // C: sscount = 0; (r_main.c:850) — subsectors visited this frame.
+        self.sscount = 0;
+        // TODO(M3): the fixedcolormap block (r_main.c:852-860) —
+        //   walllights/scalelightfixed; needs the light tables.
     }
 
-    /// `R_RenderPlayerView` (r_main.c): setup + (rendering is a later task).
-    pub fn r_render_player_view(&mut self, _lvl: &Level, player: u32) {
+    /// `R_RenderPlayerView` (r_main.c:863-891): the per-frame renderer
+    /// entry. M1 (task 1908): setup + the BSP traversal that BUILDS the
+    /// clip/draw lists; `R_ClearPlanes`/`R_ClearSprites` (M2/M4),
+    /// `R_DrawPlanes` (M2) and `R_DrawMasked` (M4) land with their
+    /// milestones. The C's four `NetUpdate()` calls are kept — in the
+    /// harness the clock only moves in sleeps, so they are state no-ops.
+    pub fn r_render_player_view(&mut self, lvl: &mut Level, player: u32) {
+        // Find view origin.
         self.r_setup_frame(player);
+
+        // Clear buffers.
+        self.r_clear_clip_segs();
+        self.r_clear_draw_segs();
+        // TODO(M2): R_ClearPlanes();  TODO(M4): R_ClearSprites();
+
+        // check for new console commands.
+        self.net_update();
+
+        // The head node is the last node output.
+        self.r_render_bsp_node(lvl, lvl.nodes.len() as i32 - 1);
+
+        // Check for new console commands.
+        self.net_update();
+
+        // TODO(M2): R_DrawPlanes();
+
+        // Check for new console commands.
+        self.net_update();
+
+        // TODO(M4): R_DrawMasked();
+
+        // Check for new console commands.
+        self.net_update();
+    }
+
+    /// `R_ScaleFromGlobalAngle` (r_main.c:449-478): the scale factor for a
+    /// column at a global view angle. `rw_normalangle`/`rw_distance` are
+    /// the segcalc state `R_StoreWallRange` leaves behind.
+    pub fn r_scale_from_global_angle(&self, visangle: u32) -> i32 {
+        let anglea = ANG90.wrapping_add(visangle.wrapping_sub(self.viewangle as u32));
+        let angleb = ANG90.wrapping_add(visangle.wrapping_sub(self.rw_normalangle));
+        let sinea = finesine((anglea >> 19) as i32);
+        let sineb = finesine((angleb >> 19) as i32);
+        let num = fixed_mul(self.projection, sineb) << self.detailshift;
+        let den = fixed_mul(self.rw_distance, sinea);
+        let scale;
+        if den > num >> 16 {
+            scale = fixed_div(num, den);
+            if scale > 64 * FRACUNIT {
+                scale = 64 * FRACUNIT;
+            } else if scale < 256 {
+                scale = 256;
+            }
+        } else {
+            scale = 64 * FRACUNIT;
+        }
+        scale
     }
 }
 

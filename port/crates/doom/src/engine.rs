@@ -14,6 +14,7 @@ use crate::hu::Hu;
 use crate::m_random::Random;
 use crate::p_maputl::{DivLine, Intercept, MAXINTERCEPTS};
 use crate::p_setup::Level;
+use crate::r_bsp::{ClipRange, DrawSeg};
 use crate::r_data::RData;
 use crate::sound::{Channel, MusicInfo, NUMMUSIC, NUMSFX, SNDDEVICE_SB};
 use crate::stubs::*;
@@ -472,6 +473,54 @@ pub struct Engine {
     pub scaledviewwidth: i32,
     pub viewangletox: Vec<i32>,
     pub xtoviewangle: Vec<i32>,
+    // ---- renderer per-frame state (task 1908 M1) ----
+    // C keeps these as file-scope globals (r_bsp.c:41-85, r_segs.c:39-72);
+    // the port's convention is Engine fields.
+    /// `curline`/`sidedef`/`linedef`/`frontsector`/`backsector`
+    /// (r_bsp.c:41-45): traversal cursors — level indices.
+    pub curline: Option<usize>,
+    pub sidedef: Option<usize>,
+    pub linedef: Option<usize>,
+    pub frontsector: Option<usize>,
+    pub backsector: Option<usize>,
+    /// `drawsegs[MAXDRAWSEGS]` / `ds_p` (r_bsp.c:47-48).
+    pub drawsegs: Vec<DrawSeg>,
+    pub ds_p: usize,
+    /// `solidsegs[MAXSEGS]` / `newend` (r_bsp.c:75-77).
+    pub solidsegs: Vec<ClipRange>,
+    pub newend: usize,
+    /// `rw_angle1` (r_bsp.c:53): the seg's first-vertex angle.
+    pub rw_angle1: u32,
+    /// `sscount` (r_state.h:117): subsectors visited this frame.
+    pub sscount: i32,
+    /// `extralight` (r_state.h:113): the viewed player's extralight (M3).
+    pub extralight: i32,
+    /// The `rw_*` scratch and world heights (r_segs.c:39-72).
+    pub rw_x: i32,
+    pub rw_stopx: i32,
+    pub rw_scale: i32,
+    pub rw_scalestep: i32,
+    pub rw_distance: i32,
+    pub rw_normalangle: u32,
+    pub rw_offset: i32,
+    pub rw_centerangle: u32,
+    pub rw_midtexturemid: i32,
+    pub rw_toptexturemid: i32,
+    pub rw_bottomtexturemid: i32,
+    pub worldtop: i32,
+    pub worldbottom: i32,
+    pub worldhigh: i32,
+    pub worldlow: i32,
+    pub markfloor: bool,
+    pub markceiling: bool,
+    pub segtextured: bool,
+    /// `midtexture`/`toptexture`/`bottomtexture` (r_segs.c:46-48):
+    /// translated texture indices (0 = none); `maskedtexture` is a
+    /// boolean (r_segs.c:45).
+    pub midtexture: i32,
+    pub toptexture: i32,
+    pub bottomtexture: i32,
+    pub maskedtexture: bool,
     /// r_data.c's caches (`R_InitData`) plus the render working state that
     /// exists for the renderer lane (tasks 1906-1908). Nothing reads it yet.
     pub rdata: RData,
@@ -793,6 +842,40 @@ impl Engine {
             scaledviewwidth: 0,
             viewangletox: Vec::new(),
             xtoviewangle: Vec::new(),
+            curline: None,
+            sidedef: None,
+            linedef: None,
+            frontsector: None,
+            backsector: None,
+            drawsegs: vec![DrawSeg::default(); crate::r_bsp::MAXDRAWSEGS],
+            ds_p: 0,
+            solidsegs: vec![ClipRange::default(); crate::r_bsp::MAXSEGS],
+            newend: 0,
+            rw_angle1: 0,
+            sscount: 0,
+            extralight: 0,
+            rw_x: 0,
+            rw_stopx: 0,
+            rw_scale: 0,
+            rw_scalestep: 0,
+            rw_distance: 0,
+            rw_normalangle: 0,
+            rw_offset: 0,
+            rw_centerangle: 0,
+            rw_midtexturemid: 0,
+            rw_toptexturemid: 0,
+            rw_bottomtexturemid: 0,
+            worldtop: 0,
+            worldbottom: 0,
+            worldhigh: 0,
+            worldlow: 0,
+            markfloor: false,
+            markceiling: false,
+            segtextured: false,
+            midtexture: 0,
+            toptexture: 0,
+            bottomtexture: 0,
+            maskedtexture: false,
             rdata: RData::new(),
             itemrespawnque: Vec::new(),
             itemrespawntime: Vec::new(),
@@ -1521,11 +1604,23 @@ impl Engine {
 
         match self.gamestate {
             GS_DEMOSCREEN => self.d_page_drawer(),
-            // R_RenderPlayerView (BSP walls, floors, sprites, the weapon):
-            // rendering only, no S/E/G lines and no random numbers, so the
-            // state comparison is unaffected. The 3D renderer is a later
-            // task; until it lands the level frame is not drawn.
-            GS_LEVEL => {}
+            // R_RenderPlayerView (d_main.c:243-244): the level view — the
+            // BSP traversal builds the clip/draw lists (M1); plane and
+            // masked drawing land with M2/M4. Rendering only: no S/E/G
+            // lines and no random numbers, so the state comparison is
+            // unaffected.
+            GS_LEVEL => {
+                if !self.automapactive && self.gametic != 0 {
+                    let player = self.displayplayer as u32;
+                    // The renderer threads the level through as a parameter
+                    // (R_StoreWallRange sets ML_MAPPED on linedefs), so it
+                    // is taken out of self for the duration of the frame.
+                    if let Some(mut lvl) = self.level.take() {
+                        self.r_render_player_view(&mut lvl, player);
+                        self.level = Some(lvl);
+                    }
+                }
+            }
             _ => {}
         }
 
