@@ -272,7 +272,7 @@ impl Engine {
             w.w32(p.maxammo[i]);
         }
         w.w32(p.attackdown as i32);
-        w.w32(self.usedown as i32);
+        w.w32(p.usedown as i32);
         w.w32(p.cheats);
         w.w32(p.refire);
         w.w32(p.killcount);
@@ -627,10 +627,7 @@ impl Engine {
             p.maxammo[k] = r.r32();
         }
         p.attackdown = r.r32() != 0;
-        let usedown = r.r32() != 0;
-        if i == 0 {
-            self.usedown = usedown;
-        }
+        p.usedown = r.r32() != 0;
         p.cheats = r.r32();
         p.refire = r.r32();
         p.killcount = r.r32();

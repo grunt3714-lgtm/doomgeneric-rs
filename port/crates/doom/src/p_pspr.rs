@@ -33,10 +33,11 @@ pub const WEAPONTOP: i32 = 32 * FRACUNIT;
 impl Engine {
     // ---- P_SetPsprite ----
 
-    /// `P_SetPsprite` (p_pspr.c). `state` is `None` for the C's `NULL`.
-    pub fn p_set_psprite(&mut self, pos: usize, state: Option<u16>) {
-        let p = self.consoleplayer as usize;
-        let pu = p as u32;
+    /// `P_SetPsprite` (p_pspr.c): `player` is the `player_t*` the C
+    /// operates on. `state` is `None` for the C's `NULL`.
+    pub fn p_set_psprite(&mut self, player: u32, pos: usize, state: Option<u16>) {
+        let p = player as usize;
+        let pu = player;
         let mut state = state;
         loop {
             if state.is_none() {
@@ -132,7 +133,7 @@ impl Engine {
         self.players[p].pendingweapon = info::WP_NOCHANGE;
         self.players[p].psprites[PS_WEAPON].sy = WEAPONBOTTOM;
         let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].upstate);
-        self.p_set_psprite(PS_WEAPON, state);
+        self.p_set_psprite(player, PS_WEAPON, state);
     }
 
     // ---- P_CheckAmmo ----
@@ -203,7 +204,7 @@ impl Engine {
         }
         // Now set the appropriate weapon overlay.
         let downstate = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
-        self.p_set_psprite(PS_WEAPON, downstate);
+        self.p_set_psprite(player, PS_WEAPON, downstate);
         false
     }
 
@@ -218,7 +219,7 @@ impl Engine {
         let mo = self.players[p].mo.unwrap() as u32;
         let atkstate = WEAPONINFO[self.players[p].readyweapon as usize].atkstate;
         self.p_set_mobj_state(mo, S_PLAY_ATK1);
-        self.p_set_psprite(PS_WEAPON, Some(atkstate));
+        self.p_set_psprite(player, PS_WEAPON, Some(atkstate));
         self.p_noise_alert(mo, mo);
     }
 
@@ -226,7 +227,7 @@ impl Engine {
     pub fn p_drop_weapon(&mut self, player: u32) {
         let p = player as usize;
         let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
-        self.p_set_psprite(PS_WEAPON, state);
+        self.p_set_psprite(player, PS_WEAPON, state);
     }
 
     /// `DecreaseAmmo` (p_pspr.c), inlined as a method.
@@ -261,7 +262,7 @@ impl Engine {
         //  if player is dead, put the weapon away
         if self.players[p].pendingweapon != WP_NOCHANGE || self.players[p].health == 0 {
             let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].downstate);
-            self.p_set_psprite(PS_WEAPON, state);
+            self.p_set_psprite(player, PS_WEAPON, state);
             return;
         }
         // check for fire
@@ -333,7 +334,7 @@ impl Engine {
         }
         // out of health: holster the weapon
         if self.players[p].health == 0 {
-            self.p_set_psprite(PS_WEAPON, None);
+            self.p_set_psprite(player, PS_WEAPON, None);
             return;
         }
         // the old weapon has been lowered off the screen, so change the weapon
@@ -352,7 +353,7 @@ impl Engine {
         self.players[p].psprites[PS_WEAPON].sy = WEAPONTOP;
         // The weapon has been raised all the way, so change to the ready state.
         let state = Some(WEAPONINFO[self.players[p].readyweapon as usize].readystate);
-        self.p_set_psprite(PS_WEAPON, state);
+        self.p_set_psprite(player, PS_WEAPON, state);
     }
 
     /// `A_GunFlash` (p_pspr.c).
@@ -361,7 +362,7 @@ impl Engine {
         let mo = self.players[p].mo.unwrap() as u32;
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
-        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate));
     }
 
     // ---- melee ----
@@ -456,7 +457,7 @@ impl Engine {
         // not a sound chance; then the missile spawns. No mobj-state change.
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         let off = (self.random.p_random() & 1) as u16;
-        self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(off)));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate.wrapping_add(off)));
         self.p_spawn_player_missile(mo, info::MT_PLASMA);
     }
 
@@ -517,7 +518,7 @@ impl Engine {
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
-        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         self.p_gun_shot(player, self.players[p].refire == 0, 5);
     }
@@ -531,7 +532,7 @@ impl Engine {
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
-        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..7 {
             self.p_gun_shot(player, false, 5);
@@ -547,7 +548,7 @@ impl Engine {
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 2);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
-        self.p_set_psprite(PS_FLASH, Some(flashstate));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..20 {
             // ref order per pellet: damage roll, angle spread, slope spread
@@ -576,7 +577,7 @@ impl Engine {
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         let st = self.players[p].psprites[PS_WEAPON].state.unwrap_or(S_CHAIN1);
         let offset = (st as i32) - (S_CHAIN1 as i32);
-        self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(offset as u16)));
+        self.p_set_psprite(player, PS_FLASH, Some(flashstate.wrapping_add(offset as u16)));
         self.bulletslope = self.p_bullet_slope(mo);
         self.p_gun_shot(player, self.players[p].refire == 0, 5);
     }
@@ -661,7 +662,7 @@ impl Engine {
             if self.players[p].psprites[i].tics == 0 {
                 let next = self.players[p].psprites[i].state.map(|s| STATES[s as usize].nextstate);
                 let next = if next == Some(S_NULL) { None } else { next };
-                self.p_set_psprite(i, next);
+                self.p_set_psprite(player, i, next);
             }
         }
         // copy the weapon's offset onto the flash
