@@ -246,6 +246,11 @@ pub struct Thinker {
     pub tics: i32,
     /// `mo->state - states`, or -1 for NULL.
     pub state: i32,
+    /// `mo->sprite` (p_mobj.h): the current state's sprite number — set by
+    /// `P_SetMobjState` (p_mobj.c:66) and `P_SpawnMobj` (p_mobj.c:539).
+    /// `R_PrecacheLevel` (r_data.c:889) reads it. `mo->frame` stays unported
+    /// (no consumer yet; the renderer lane lands it).
+    pub sprite: i32,
     pub flags: i32,
     pub movedir: i32,
     pub movecount: i32,
@@ -1358,10 +1363,13 @@ impl Engine {
                 _ => b"SKY1",
             }
         };
-        // R_TextureNumForName: the rendering index is unobservable until the
-        // renderer lands (state mode ignores V lines); resolve the lump so a
-        // missing sky cannot I_Error, defaulting to 0.
-        self.skytexture = self.wads.check_num_for_name(skytexturename).max(0) as i32;
+        // R_TextureNumForName (g_game.c:1885) resolves through the texture
+        // hash table — the texture-index space R_PrecacheLevel's
+        // texturepresent[] indexes (task 1907 made it observable). The lump
+        // resolution this port used before landed there is a different index
+        // space and panics texturepresent[] on any level whose numtextures
+        // is smaller than the lump number (play-000: 2578 vs 963).
+        self.skytexture = self.rdata.r_texture_num_for_name(skytexturename);
 
         self.g_do_load_level();
     }

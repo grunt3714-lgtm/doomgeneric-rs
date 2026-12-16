@@ -73,6 +73,8 @@ impl Engine {
             let st = &STATES[state as usize];
             self.thinkers[mobj as usize].state = state;
             self.thinkers[mobj as usize].tics = self.state_tics[state as usize];
+            // C sets `mobj->sprite = st->sprite` here (p_mobj.c:66).
+            self.thinkers[mobj as usize].sprite = st.sprite as i32;
             let action = st.action;
             if action != Action::NULL {
                 self.p_do_action(mobj, action);
@@ -112,6 +114,10 @@ impl Engine {
         let st = &STATES[info.spawnstate as usize];
         t.state = info.spawnstate as i32;
         t.tics = self.state_tics[info.spawnstate as usize];
+        // C sets `mobj->sprite = st->sprite` here (p_mobj.c:539), next to
+        // state/tics — not via P_SetMobjState (the action routine can't run
+        // yet).
+        t.sprite = st.sprite as i32;
         let idx = self.thinkers.len() as u32;
         self.thinkers.push(t);
         self.p_set_thing_position(idx);
@@ -900,6 +906,14 @@ mod tests {
         // widgets, whose SText::init reads glyph 0 for the line height. The
         // helper must provide the fonts the real flow guarantees.
         eng.hu_init();
+        // D_DoomMain also runs the startup render inits before any level
+        // load — `r_init` (R_InitData: the texture/flat tables) and `p_init`
+        // (R_InitSprites: the sprite rotation matrices) — and the C's
+        // `precache` global defaults to true (g_game.c:141), so
+        // P_SetupLevel precaches the level's graphics. The helper must
+        // provide what the real flow guarantees.
+        eng.r_init();
+        eng.p_init();
         eng.playeringame[0] = true;
         eng.gameskill = 3; // sk_medium: P_SpawnMapThing's skill bit needs >=1
         eng.load_level(1, 1, false);
