@@ -280,17 +280,27 @@ def gen_finale(r):
 
 def cases_dir():
     # The same directory main() writes the cases to, as an absolute path so a
-    # case can reference a file (e.g. a synthesised PWAD) that lives beside it;
+    # case can reference a file (e.g. a synthesised PWAD in aux/, see below);
     # the engine runs with its cwd in a per-case scratch dir, so relative paths
     # would not resolve.
     return os.path.abspath(os.environ.get("SWARM_OUT") or "cases")
+
+
+def aux_dir():
+    # Files a case refers to (synthesised PWADs, a -config file) live in a
+    # subdirectory, not in the cases directory itself: the board treats every
+    # plain file of the cases directory as a case and expects the reference to
+    # write a {name}.out trace for it, which a .wad or .cfg file never gets.
+    d = os.path.join(cases_dir(), "aux")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 def write_pwad(name, data=b"swarm board pwad test data\n"):
     # A minimal valid WAD2: header, one directory entry, one dummy lump. The
     # bytes are fixed, so the same seed always yields the same file; the lump
     # name collides with nothing in the IWADs, so loading it changes no state.
-    path = os.path.join(cases_dir(), name)
+    path = os.path.join(aux_dir(), name)
     lump = b"SWRMTEST"
     data_off = 12 + 16
     hdr = b"PWAD" + struct.pack("<ii", 1, data_off)
@@ -311,7 +321,7 @@ def gen_pwad(r):
         args = ["-file", "/nonexistent/swarm-missing-%d.wad" % r.randint(0, 99999)]
     elif k < 0.85:
         # A file that is not a WAD: also silently skipped by the reference.
-        bad = os.path.join(cases_dir(), "badpwad.bin")
+        bad = os.path.join(aux_dir(), "badpwad.bin")
         with open(bad, "wb") as f:
             f.write(b"this is not a wad file\n")
         args = ["-file", bad]
@@ -420,7 +430,7 @@ def gen_misc(r):
         return header(iwad, frames, args) + kk.lines()
     # -config replaces the default config file: screen size, gamma and sound
     # volumes show in the first frames and in the menu.
-    path = os.path.join(cases_dir(), "misc.cfg")
+    path = os.path.join(aux_dir(), "misc.cfg")
     with open(path, "w") as f:
         f.write("screenblocks %d\nusegamma %d\nsfx_volume %d\nmusic_volume %d\n"
                 "show_messages %d\ndetaillevel %d\n"
