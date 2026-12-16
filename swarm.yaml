@@ -74,6 +74,11 @@ parity:
     - {id: demo-select, what: "Playing a named IWAD demo with -playdemo and -timedemo: single-demo mode, the timing-demo exit, and -nodraw disabling rendering", kind: behaviour, checks: [diff-timedemo]}
     - {id: cmdline-flags, what: "Command-line flags -turbo (movement scaling, clamped 10..400), -testcontrols (autostart E1M1, function keys off) and -devparm (F1 takes a screenshot)", kind: flag, checks: [diff-flags]}
     - {id: gameversion, what: "Compatibility versions (-gameversion ultimate/chex/final/final2/hacx), mission selection (-pack) and episode selection (-episode)", kind: flag, checks: [diff-compat]}
+    # Task 2142 (parity-list): more doomgeneric behaviour no item reached. Checked
+    # against the C reference only (deterministic across two runs); the port is
+    # not expected to match yet, so diff-misc will open cover tasks.
+    - {id: sound-switches, what: "-nosound, -nosfx and -nomusic: which sound and music calls the engine still makes", kind: flag, checks: [diff-misc]}
+    - {id: longtics-config, what: "-longtics demo recording (16-bit turn values in the .lmp) and -config FILE replacing the default config (screenblocks, gamma, volumes, messages, detail)", kind: flag, checks: [diff-misc]}
     - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
     - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
@@ -228,6 +233,11 @@ checks:
      generator_command: "python3 scripts/swarm/gen.py compat",
      reference_command: "python3 scripts/swarm/run.py ref state",
      command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-misc, kind: differential, required: false, cases: 10, timeout_s: 1800, determinism: {single_thread: true},
+     description: "-nosound/-nosfx/-nomusic, -longtics with -record, and -config give the same state, sound calls and demo bytes",
+     generator_command: "python3 scripts/swarm/gen.py misc",
+     reference_command: "python3 scripts/swarm/run.py ref all",
+     command: "python3 scripts/swarm/run.py port all"}
   - id: speed
     kind: test-suite
     required: false

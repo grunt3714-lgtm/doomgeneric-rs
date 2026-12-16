@@ -23,6 +23,8 @@ Categories:
            -nodraw (task 2075)
   flags    -turbo, -testcontrols and -devparm (F1 screenshot) (task 2075)
   compat   -gameversion, -pack and -episode selection (task 2075)
+  misc     -nosound/-nosfx/-nomusic, -longtics with -record, and a -config
+           file that changes defaults (task 2142)
 """
 
 import os
@@ -43,7 +45,7 @@ F = {n: 0x80 + c for n, c in
 
 DEFAULT_COUNT = {"wad": 20, "math": 20, "title": 12, "menu": 16, "demo": 8,
                  "play": 16, "save": 10, "finale": 8, "pwad": 8, "timedemo": 8,
-                 "flags": 10, "compat": 8}
+                 "flags": 10, "compat": 8, "misc": 10}
 
 
 def lump_names(iwad):
@@ -393,10 +395,48 @@ def gen_compat(r):
     return header(iwad, r.randint(100, 300), args)
 
 
+def gen_misc(r):
+    iwad = r.choice(IWADS)
+    k = r.random()
+    if k < 0.4:
+        # Sound switches: -nosound disables everything, -nosfx / -nomusic one
+        # half. The A (sound and music) lines show which calls remain.
+        args = r.choice([["-nosound"], ["-nosfx"], ["-nomusic"], ["-nosfx", "-nomusic"]])
+        if r.random() < 0.5:
+            args += warp_args(r, iwad) + ["-skill", str(r.randint(1, 4))]
+            frames = r.randint(200, 600)
+            kk = Keys()
+            random_play(r, kk, 2, frames, menus=False)
+            return header(iwad, frames, args) + kk.lines()
+        return header(iwad, r.randint(150, 500), args)
+    if k < 0.7:
+        # -longtics records demos with 16-bit turn values; the .lmp bytes are
+        # compared as in the save category.
+        args = warp_args(r, iwad) + ["-skill", str(r.randint(1, 4)),
+                                     "-record", "rec%d" % r.randint(0, 9), "-longtics"]
+        frames = r.randint(200, 700)
+        kk = Keys()
+        random_play(r, kk, 2, frames, menus=False)
+        return header(iwad, frames, args) + kk.lines()
+    # -config replaces the default config file: screen size, gamma and sound
+    # volumes show in the first frames and in the menu.
+    path = os.path.join(cases_dir(), "misc.cfg")
+    with open(path, "w") as f:
+        f.write("screenblocks %d\nusegamma %d\nsfx_volume %d\nmusic_volume %d\n"
+                "show_messages %d\ndetaillevel %d\n"
+                % (r.randint(3, 11), r.randint(0, 4), r.randint(0, 15),
+                   r.randint(0, 15), r.randint(0, 1), r.randint(0, 1)))
+    args = ["-config", path] + warp_args(r, iwad)
+    frames = r.randint(100, 300)
+    kk = Keys()
+    kk.tap(r.randint(5, 40), KEY_ESCAPE, 2)
+    return header(iwad, frames, args) + kk.lines()
+
+
 GEN = {"wad": gen_wad, "math": gen_math, "title": gen_title, "menu": gen_menu,
        "demo": gen_demo, "play": gen_play, "save": gen_save, "finale": gen_finale,
        "pwad": gen_pwad, "timedemo": gen_timedemo, "flags": gen_flags,
-       "compat": gen_compat}
+       "compat": gen_compat, "misc": gen_misc}
 
 
 def main():
