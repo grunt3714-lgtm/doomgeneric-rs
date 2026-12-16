@@ -415,13 +415,17 @@ impl Engine {
             self.thinkers[target as usize].y,
         ) as i32;
         let cur = self.thinkers[mo as usize].angle;
-        if (angle.wrapping_sub(cur)) > ANG180 as i32 {
-            if (angle.wrapping_sub(cur)) < -((ANG90 as i32) / 20) {
+        // ref: `angle - player->mo->angle > ANG180` compares angle_t (u32)
+        // values; do the same here, or `ANG180 as i32` (i32::MIN) makes the
+        // outer test always true.
+        let diff = (angle as u32).wrapping_sub(cur as u32);
+        if diff > ANG180 {
+            if (diff as i32) < -((ANG90 as i32) / 20) {
                 self.thinkers[mo as usize].angle = angle.wrapping_add((ANG90 as i32) / 21);
             } else {
                 self.thinkers[mo as usize].angle = cur.wrapping_sub((ANG90 as i32) / 20);
             }
-        } else if (angle.wrapping_sub(cur)) > (ANG90 as i32) / 20 {
+        } else if diff > (ANG90 / 20) {
             self.thinkers[mo as usize].angle = angle.wrapping_sub((ANG90 as i32) / 21);
         } else {
             self.thinkers[mo as usize].angle = cur.wrapping_add((ANG90 as i32) / 20);

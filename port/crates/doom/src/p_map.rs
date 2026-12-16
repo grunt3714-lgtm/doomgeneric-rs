@@ -980,10 +980,14 @@ impl Engine {
         let dist = (damage + MAXRADIUS) << FRACBITS;
         let (sx, sy) = (self.thinkers[spot as usize].x, self.thinkers[spot as usize].y);
         let bm = &self.level.as_ref().unwrap().blockmap;
-        let xl = ((sx.wrapping_sub(dist).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let xh = ((sx.wrapping_add(dist).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
-        let yl = ((sy.wrapping_sub(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) - 1;
-        let yh = ((sy.wrapping_add(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT) + 1;
+        // ref: no +-1 block padding here (p_map.c P_RadiusAttack). Things stay
+        // linked in the blockmap cell they spawned in, so the padded ranges
+        // visited cells ref never visits and could splash-damage things that
+        // are physically out of the box (task 1825: seed 1089 barrel).
+        let xl = (sx.wrapping_sub(dist).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let xh = (sx.wrapping_add(dist).wrapping_sub(bm.orgx)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yl = (sy.wrapping_sub(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT;
+        let yh = (sy.wrapping_add(dist).wrapping_sub(bm.ory)) >> crate::p_setup::MAPBLOCKSHIFT;
         self.bombspot = Some(spot);
         self.bombsource = source;
         self.bombdamage = damage;
