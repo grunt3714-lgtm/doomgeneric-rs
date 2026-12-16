@@ -187,13 +187,16 @@ impl Engine {
             }
         }
         // check for use
+        // C (p_user.c:315): `player->usedown` — the latch is PER PLAYER
+        // (d_player.h:120), so one player's released button must not clear
+        // another's press.
         if self.players[p].cmd.buttons & BT_USE != 0 {
-            if !self.usedown {
+            if !self.players[p].usedown {
                 self.p_use_lines(player);
-                self.usedown = true;
+                self.players[p].usedown = true;
             }
         } else {
-            self.usedown = false;
+            self.players[p].usedown = false;
         }
         // cycle psprites
         self.p_move_psprites(player);

@@ -132,6 +132,11 @@ pub struct Engine {
     pub singledemo: bool,
     /// `defdemoname` (g_game.c): the demo queued by `G_DeferedPlayDemo`.
     pub defdemoname: String,
+    /// `demolumpname` (d_main.c): the `-playdemo`/`-timedemo` selection —
+    /// the last lump name of the added demo file, or the bare argv name
+    /// when the file could not be added (the vanilla "-playdemo demo1"
+    /// trick then resolves the IWAD's own DEMO1 lump).
+    pub demolumpname: String,
     /// `demobuffer` / `demo_p` / `demoend` (g_game.c): the cached demo lump
     /// and the read cursor. `demobuffer` is empty when no demo is loaded.
     pub demobuffer: Vec<u8>,
@@ -466,8 +471,6 @@ pub struct Engine {
     pub iquetail: i32,
     /// `respawnmonsters` (g_game.c; nightmare respawns).
     pub respawnmonsters: bool,
-    /// `usedown` (p_user.c static): the use-button edge detector.
-    pub usedown: bool,
     // ---- p_sight.c / p_enemy.c / p_pspr.c globals (task 1770) ----
     /// `sightzstart` (p_sight.c).
     pub sightzstart: i32,
@@ -559,6 +562,7 @@ impl Engine {
             netdemo: false,
             singledemo: false,
             defdemoname: String::new(),
+            demolumpname: String::new(),
             demobuffer: Vec::new(),
             demo_p: 0,
             demoend: 0,
@@ -773,7 +777,6 @@ impl Engine {
             iquehead: 0,
             iquetail: 0,
             respawnmonsters: false,
-            usedown: false,
             sightzstart: 0,
             strace: DivLine::default(),
             t2x: 0,
@@ -931,6 +934,9 @@ impl Engine {
         self.d_identify_version();
         self.init_game_version();
         self.w_parse_command_line();
+        // Demo selection (d_main.c:1467) runs before W_GenerateHashTable in
+        // the C, so an added demo file is inside the hash table.
+        self.d_check_demo_parms();
         self.wads.generate_hash_table();
         self.d_set_game_description();
         self.m_get_save_game_dir();
@@ -961,9 +967,28 @@ impl Engine {
         self.hu_init();
         self.st_init();
 
-        // storedemo / -playdemo / -warped / startloadgame: none apply.
+        // storedemo / -warped / startloadgame: none apply.
         self.storedemo = false;
         self.startloadgame = -1;
+
+        // The -playdemo / -timedemo tails (d_main.c:1812-1830): both enter
+        // the demo directly and hand the loop to the harness.
+        use crate::argv::check_parm_with_args;
+        let p = check_parm_with_args(&self.args, "-playdemo", 1);
+        if p > 0 {
+            self.singledemo = true;
+            let demo = self.demolumpname.clone();
+            self.g_deferred_play_demo(&demo);
+            self.d_doom_loop();
+            return;
+        }
+        let p = check_parm_with_args(&self.args, "-timedemo", 1);
+        if p > 0 {
+            let demo = self.demolumpname.clone();
+            self.g_time_demo(&demo);
+            self.d_doom_loop();
+            return;
+        }
 
         if self.autostart || self.netgame {
             self.g_init_new(self.startskill, self.startepisode, self.startmap);
@@ -1368,6 +1393,12 @@ impl Engine {
     /// once (gamestate != oldgamestate), the menu drawer is a no-op, then
     /// NetUpdate and the finished frame (**the V line**).
     fn d_display(&mut self) {
+        // d_main.c:185: `if (nodrawers) return;` — a -timedemo -nodraw run
+        // draws nothing, so no V line is ever emitted.
+        if self.nodrawers {
+            return;
+        }
+
         if self.setsizeneeded {
             self.r_execute_set_view_size();
             self.display_oldgamestate = -1;
@@ -1606,6 +1637,55 @@ impl Engine {
     fn g_deferred_play_demo(&mut self, demo: &str) {
         self.defdemoname = demo.to_string();
         self.gameaction = GA_PLAYDEMO;
+    }
+
+    /// `G_TimeDemo` (g_game.c:2220): the -timedemo entry point. `-nodraw`
+    /// is read here and only here; `nodrawers` is then read by D_Display
+    /// (d_main.c:185) to suppress every frame.
+    fn g_time_demo(&mut self, name: &str) {
+        self.nodrawers = crate::argv::check_parm(&self.args, "-nodraw") > 0;
+        self.timingdemo = true;
+        self.singletics = true;
+        self.defdemoname = name.to_string();
+        self.gameaction = GA_PLAYDEMO;
+    }
+
+    /// The demo selection block (d_main.c:1467-1512): `-playdemo` first,
+    /// else `-timedemo`; the argument gains a `.lmp` unless it already ends
+    /// in one, `D_AddFile` tries to add it, and `demolumpname` becomes the
+    /// last lump's name on success or the bare argv name on failure — the
+    /// vanilla "-playdemo demo1" trick, which resolves a lump inside the
+    /// IWAD. The C's `printf("Playing demo %s.\n", file)` and D_AddFile's
+    /// `printf(" adding %s\n", ...)` go to stdout, which the harness nulls
+    /// (run.py discards stdout); like `print_game_version` the port prints
+    /// nothing.
+    fn d_check_demo_parms(&mut self) {
+        use crate::argv::check_parm_with_args;
+        let mut p = check_parm_with_args(&self.args, "-playdemo", 1);
+        if p == 0 {
+            p = check_parm_with_args(&self.args, "-timedemo", 1);
+        }
+        if p == 0 {
+            return;
+        }
+        let arg = self.args[p as usize + 1].clone();
+        // Vanilla wants the name without an extension; make that optional.
+        let file = if arg.ends_with(".lmp") {
+            arg.clone()
+        } else {
+            format!("{arg}.lmp")
+        };
+        if self.wads.add_file(&file).is_ok() {
+            // demolumpname = lumpinfo[numlumps - 1].name (M_StringCopy:
+            // bytes up to the first NUL).
+            let name = self.wads.lump_name(self.wads.num_lumps() - 1);
+            let end = name.iter().position(|&b| b == 0).unwrap_or(8);
+            self.demolumpname = String::from_utf8_lossy(&name[..end]).into_owned();
+        } else {
+            // D_AddFile failed: keep the bare name and try anyway, as the C
+            // does (d_main.c:1505).
+            self.demolumpname = arg;
+        }
     }
 }
 

@@ -196,6 +196,12 @@ pub struct Player {
     pub refire: i32,
     /// `attackdown` (d_player.h): the attack-button edge latch.
     pub attackdown: bool,
+    /// `usedown` (d_player.h:120, `int usedown` in player_t): the
+    /// use-button edge latch — PER PLAYER, not one global. A multiplayer
+    /// demo latches each player's use press independently; with a single
+    /// shared flag another player's released button clears the latch and
+    /// re-fires the same press next tic.
+    pub usedown: bool,
     /// `attacker` (d_player.h): the mobj that last hurt this player.
     pub attacker: Option<u32>,
     /// `psprites[NUMPSPRITES]` (p_pspr.h).
@@ -1379,7 +1385,7 @@ impl Engine {
         p.secretcount = secretcount;
         // C: p->usedown = p->attackdown = true; usedown is not state-hashed.
         p.attackdown = true;
-        self.usedown = true;
+        p.usedown = true;
         let p = &mut self.players[playernum as usize];
         p.playerstate = crate::game::PST_LIVE;
         p.health = 100; // deh_initial_health
