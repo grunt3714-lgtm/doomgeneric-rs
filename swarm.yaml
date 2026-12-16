@@ -79,6 +79,10 @@ parity:
     # not expected to match yet, so diff-misc will open cover tasks.
     - {id: sound-switches, what: "-nosound, -nosfx and -nomusic: which sound and music calls the engine still makes", kind: flag, checks: [diff-misc]}
     - {id: longtics-config, what: "-longtics demo recording (16-bit turn values in the .lmp) and -config FILE replacing the default config (screenblocks, gamma, volumes, messages, detail)", kind: flag, checks: [diff-misc]}
+    # Task 2168 (parity-list): a recording stops when the demo buffer is full
+    # (-maxdemo N KiB, vanilla demo limit) or when q is pressed; both end the
+    # game early. Checked by diff-misc.
+    - {id: demo-record-limits, what: "Ending a -record recording: the -maxdemo buffer size (recording stops and the game exits when under 16 bytes are left) and the q key", kind: flag, checks: [diff-misc]}
     - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
     - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
@@ -234,7 +238,7 @@ checks:
      reference_command: "python3 scripts/swarm/run.py ref state",
      command: "python3 scripts/swarm/run.py port state"}
   - {id: diff-misc, kind: differential, required: false, cases: 10, timeout_s: 1800, determinism: {single_thread: true},
-     description: "-nosound/-nosfx/-nomusic, -longtics with -record, and -config give the same state, sound calls and demo bytes",
+     description: "-nosound/-nosfx/-nomusic, -longtics and -maxdemo with -record, the q key, and -config give the same state, sound calls and demo bytes",
      generator_command: "python3 scripts/swarm/gen.py misc",
      reference_command: "python3 scripts/swarm/run.py ref all",
      command: "python3 scripts/swarm/run.py port all"}

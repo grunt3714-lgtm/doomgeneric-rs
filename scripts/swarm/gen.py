@@ -286,11 +286,19 @@ def cases_dir():
     return os.path.abspath(os.environ.get("SWARM_OUT") or "cases")
 
 
+def aux_dir():
+    # Files a case refers to live in a subdirectory: the board treats every
+    # plain file of the cases directory as a case and expects a trace for it.
+    d = os.path.join(cases_dir(), "aux")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def write_pwad(name, data=b"swarm board pwad test data\n"):
     # A minimal valid WAD2: header, one directory entry, one dummy lump. The
     # bytes are fixed, so the same seed always yields the same file; the lump
     # name collides with nothing in the IWADs, so loading it changes no state.
-    path = os.path.join(cases_dir(), name)
+    path = os.path.join(aux_dir(), name)
     lump = b"SWRMTEST"
     data_off = 12 + 16
     hdr = b"PWAD" + struct.pack("<ii", 1, data_off)
@@ -311,7 +319,7 @@ def gen_pwad(r):
         args = ["-file", "/nonexistent/swarm-missing-%d.wad" % r.randint(0, 99999)]
     elif k < 0.85:
         # A file that is not a WAD: also silently skipped by the reference.
-        bad = os.path.join(cases_dir(), "badpwad.bin")
+        bad = os.path.join(aux_dir(), "badpwad.bin")
         with open(bad, "wb") as f:
             f.write(b"this is not a wad file\n")
         args = ["-file", bad]
@@ -398,7 +406,7 @@ def gen_compat(r):
 def gen_misc(r):
     iwad = r.choice(IWADS)
     k = r.random()
-    if k < 0.4:
+    if k < 0.3:
         # Sound switches: -nosound disables everything, -nosfx / -nomusic one
         # half. The A (sound and music) lines show which calls remain.
         args = r.choice([["-nosound"], ["-nosfx"], ["-nomusic"], ["-nosfx", "-nomusic"]])
@@ -409,7 +417,21 @@ def gen_misc(r):
             random_play(r, kk, 2, frames, menus=False)
             return header(iwad, frames, args) + kk.lines()
         return header(iwad, r.randint(150, 500), args)
-    if k < 0.7:
+    if k < 0.55:
+        # -maxdemo N sets the demo buffer to N KiB; the recorder stops (the
+        # game exits with "Demo ... recorded") when fewer than 16 bytes are
+        # left, and the q key ends a recording by hand.
+        args = warp_args(r, iwad) + ["-skill", str(r.randint(1, 4)),
+                                     "-record", "rec%d" % r.randint(0, 9)]
+        if r.random() < 0.7:
+            args += ["-maxdemo", str(r.randint(1, 3))]
+        frames = r.randint(300, 1200)
+        kk = Keys()
+        random_play(r, kk, 2, frames, menus=False)
+        if r.random() < 0.4:
+            kk.tap(r.randint(60, frames - 20), ord("q"), 2)
+        return header(iwad, frames, args) + kk.lines()
+    if k < 0.75:
         # -longtics records demos with 16-bit turn values; the .lmp bytes are
         # compared as in the save category.
         args = warp_args(r, iwad) + ["-skill", str(r.randint(1, 4)),
@@ -420,7 +442,7 @@ def gen_misc(r):
         return header(iwad, frames, args) + kk.lines()
     # -config replaces the default config file: screen size, gamma and sound
     # volumes show in the first frames and in the menu.
-    path = os.path.join(cases_dir(), "misc.cfg")
+    path = os.path.join(aux_dir(), "misc.cfg")
     with open(path, "w") as f:
         f.write("screenblocks %d\nusegamma %d\nsfx_volume %d\nmusic_volume %d\n"
                 "show_messages %d\ndetaillevel %d\n"
