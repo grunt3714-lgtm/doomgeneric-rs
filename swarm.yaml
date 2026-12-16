@@ -83,6 +83,18 @@ parity:
     # (-maxdemo N KiB, vanilla demo limit) or when q is pressed; both end the
     # game early. Checked by diff-misc.
     - {id: demo-record-limits, what: "Ending a -record recording: the -maxdemo buffer size (recording stops and the game exits when under 16 bytes are left) and the q key", kind: flag, checks: [diff-misc]}
+    # Task 2222 (parity-list PROPOSAL): single-player doomgeneric behaviour that no
+    # item or generator category reaches. These items propose the coverage; the
+    # generator cases (and the port behaviour they will expose) are follow-up work -
+    # as in tasks 2075/2142/2168, a check the port does not match yet opens cover
+    # tasks. Multiplayer flags (-timer/-avg/-extratics/-drone, @category net in the
+    # reference) are out of scope per the netgame exclusion; mouse/joystick and
+    # DEHACKED/merge likewise. The PR body carries the full gap analysis and the
+    # generator-case design for each item. Manifest changes need 2 approvals.
+    - {id: loadgame, what: "-loadgame N: start-up loads save slot N (d_main.c:1748) and the game continues identically from the first frame; autostart is set", kind: flag, checks: [diff-save]}
+    - {id: statdump, what: "-statdump FILE: at exit doomgeneric writes a statistics dump (statdump.c: per-level kills/items/secrets/scoring and totals); the written file's bytes match", kind: flag, checks: [diff-save]}
+    - {id: startup-errors, what: "Start-up discovery and diagnostics: -iwad <path> plus the -search / -localsearch IWAD search (d_main.c:1204,1232) and the stdout messages doomgeneric prints when no IWAD is found or a WAD cannot be opened", kind: behaviour, checks: [diff-title]}
+    - {id: special-donut, what: "The -donut sector special (p_spec.c:1208, reached only from the -donut command line) is a rare special no generator reaches yet; a case must warp to the right map/sector to exercise it (exact effect to confirm during generator design)", kind: behaviour, checks: [diff-play-state]}
     - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
     - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
