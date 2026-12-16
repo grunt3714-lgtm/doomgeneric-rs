@@ -209,6 +209,8 @@ pub struct Player {
     pub frags: [i32; MAXPLAYERS],
     pub extralight: i32,
     pub fixedcolormap: i32,
+    /// `didsecret` (d_player.h): a secret level was found (saved, not yet set).
+    pub didsecret: i32,
     /// `players[i].cmd` — filled from `netcmds[i]` each tic.
     pub cmd: TicCmd,
     /// `player_t.message` — never set at the title screen.
@@ -1090,7 +1092,7 @@ impl Engine {
     /// `G_VanillaVersionCode` (g_game.c:2040): the demo version byte this
     /// build expects. `exe_doom_1_2` is an error; 1.666/1.7/1.8 map to
     /// 106/107/108; everything else (1.9 and all variants) is 109.
-    fn g_vanilla_version_code(&self) -> i32 {
+    pub(crate) fn g_vanilla_version_code(&self) -> i32 {
         match self.gameversion {
             crate::stubs::EXE_DOOM_1_2 => {
                 self.i_error("Doom 1.2 does not have a version code!")

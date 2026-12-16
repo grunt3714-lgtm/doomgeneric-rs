@@ -27,6 +27,7 @@ pub mod p_ceil;
 pub mod p_doors;
 pub mod p_floor;
 pub mod p_plats;
+pub mod p_saveg;
 pub mod p_telept;
 pub mod p_setup;
 pub mod p_user;

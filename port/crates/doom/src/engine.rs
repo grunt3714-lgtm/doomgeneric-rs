@@ -1331,7 +1331,7 @@ impl Engine {
     /// mutates `Level::sectors`; the state hash reads these Engine fields, so
     /// refresh them once per frame after the tics run. `numsectors` is 0 at the
     /// title screen (no level loaded), matching the C.
-    fn sync_sector_state(&mut self) {
+    pub(crate) fn sync_sector_state(&mut self) {
         let view: Vec<Sector> = match self.level.as_ref() {
             Some(lvl) => lvl
                 .sectors
