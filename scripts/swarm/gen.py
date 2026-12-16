@@ -17,6 +17,12 @@ Categories:
   save     play, saving and loading games, sometimes recording a demo
            (never with -fast, see gen_save)
   finale   warp to a last map, leave it, and go through intermission/finale
+  pwad     -file PWAD loading: a synthesised PWAD, a missing file, a non-WAD
+           file and multiple files (task 2075)
+  timedemo -playdemo / -timedemo of a named IWAD demo, with and without
+           -nodraw (task 2075)
+  flags    -turbo, -testcontrols and -devparm (F1 screenshot) (task 2075)
+  compat   -gameversion, -pack and -episode selection (task 2075)
 """
 
 import os
@@ -36,7 +42,8 @@ F = {n: 0x80 + c for n, c in
       (7, 0x41), (8, 0x42), (9, 0x43), (10, 0x44), (11, 0x57), (12, 0x58)]}
 
 DEFAULT_COUNT = {"wad": 20, "math": 20, "title": 12, "menu": 16, "demo": 8,
-                 "play": 16, "save": 10, "finale": 8}
+                 "play": 16, "save": 10, "finale": 8, "pwad": 8, "timedemo": 8,
+                 "flags": 10, "compat": 8}
 
 
 def lump_names(iwad):
@@ -269,8 +276,127 @@ def gen_finale(r):
     return header(iwad, frames, args) + k.lines() + acts
 
 
+def cases_dir():
+    # The same directory main() writes the cases to, as an absolute path so a
+    # case can reference a file (e.g. a synthesised PWAD) that lives beside it;
+    # the engine runs with its cwd in a per-case scratch dir, so relative paths
+    # would not resolve.
+    return os.path.abspath(os.environ.get("SWARM_OUT") or "cases")
+
+
+def write_pwad(name, data=b"swarm board pwad test data\n"):
+    # A minimal valid WAD2: header, one directory entry, one dummy lump. The
+    # bytes are fixed, so the same seed always yields the same file; the lump
+    # name collides with nothing in the IWADs, so loading it changes no state.
+    path = os.path.join(cases_dir(), name)
+    lump = b"SWRMTEST"
+    data_off = 12 + 16
+    hdr = b"PWAD" + struct.pack("<ii", 1, data_off)
+    dirent = lump + struct.pack("<ii", len(data), data_off)
+    with open(path, "wb") as f:
+        f.write(hdr + dirent + data)
+    return path
+
+
+def gen_pwad(r):
+    iwad = r.choice(IWADS)
+    k = r.random()
+    if k < 0.5:
+        args = ["-file", write_pwad("pwad0.wad")]
+    elif k < 0.7:
+        # An unopenable file: doomgeneric prints "couldn't open" to stdout and
+        # silently continues, so the run is identical to no -file at all.
+        args = ["-file", "/nonexistent/swarm-missing-%d.wad" % r.randint(0, 99999)]
+    elif k < 0.85:
+        # A file that is not a WAD: also silently skipped by the reference.
+        bad = os.path.join(cases_dir(), "badpwad.bin")
+        with open(bad, "wb") as f:
+            f.write(b"this is not a wad file\n")
+        args = ["-file", bad]
+    else:
+        # Two files after one -file: the parser takes them until the next '-'.
+        args = ["-file", write_pwad("pwad0.wad"), write_pwad("pwad1.wad", b"second swarm pwad\n")]
+    args += warp_args(r, iwad)
+    frames = r.randint(200, 600)
+    kk = Keys()
+    f = 2
+    while f < frames - 2:
+        kk.tap(f, r.choice(MOVE_KEYS), r.randint(1, 30))
+        f += r.randint(5, 40)
+    return header(iwad, frames, args) + kk.lines()
+
+
+DEMO_NAMES = ["demo1", "demo2", "demo3", "demo4"]
+
+
+def gen_timedemo(r):
+    iwad = r.choice(IWADS)
+    demo = r.choice(DEMO_NAMES)
+    k = r.random()
+    if k < 0.4:
+        args = ["-timedemo", demo]
+    elif k < 0.7:
+        args = ["-playdemo", demo]
+    else:
+        # -nodraw is only read inside G_TimeDemo, so it only takes effect with
+        # -timedemo: the reference then emits no video lines at all.
+        args = ["-timedemo", demo, "-nodraw"]
+    return header(iwad, r.randint(800, 1400), args)
+
+
+def gen_flags(r):
+    iwad = r.choice(IWADS)
+    k = r.random()
+    if k < 0.4:
+        # -turbo scales forwardmove/sidemove (clamped to 10..400, default 200).
+        args = ["-turbo", str(r.choice([5, 50, 100, 200, 400, 999]))] + warp_args(r, iwad)
+        frames = r.randint(200, 500)
+        kk = Keys()
+        kk.tap(2, KEY_UP, r.randint(50, 150))
+        kk.tap(3, KEY_STRAFE_R, r.randint(50, 150))
+        kk.tap(r.randint(20, 60), KEY_RIGHT, r.randint(10, 40))
+        return header(iwad, frames, args) + kk.lines()
+    if k < 0.7:
+        # -testcontrols autostarts on E1M1 and disables the function keys.
+        args = ["-testcontrols"]
+        frames = r.randint(150, 400)
+        kk = Keys()
+        kk.tap(5, KEY_UP, 30)
+        kk.tap(20, F[4], 2)
+        return header(iwad, frames, args) + kk.lines()
+    # -devparm makes F1 (key_menu_help) take a screenshot: a DOOMnn.pcx file
+    # appears in the work dir. Kept on the title screen so the captured frame
+    # is one the port already renders identically (the 3D renderer is not).
+    args = ["-devparm"]
+    frames = r.randint(60, 200)
+    kk = Keys()
+    kk.tap(r.randint(5, max(6, frames - 5)), F[1], 2)
+    return header(iwad, frames, args) + kk.lines()
+
+
+GAMEVERSIONS = ["ultimate", "chex", "final", "final2", "hacx"]
+
+
+def gen_compat(r):
+    k = r.random()
+    if k < 0.6:
+        iwad = r.choice(IWADS)
+        args = ["-gameversion", r.choice(GAMEVERSIONS)]
+    elif k < 0.8:
+        # -pack only applies to a Doom II family IWAD.
+        iwad = "freedoom2.wad"
+        args = ["-pack", r.choice(["doom2", "tnt", "plutonia"])]
+    else:
+        # -episode autostarts a new game on that episode.
+        iwad = r.choice(IWADS)
+        args = ["-episode", str(r.randint(1, 4))]
+    return header(iwad, r.randint(100, 300), args)
+
+
 GEN = {"wad": gen_wad, "math": gen_math, "title": gen_title, "menu": gen_menu,
-       "demo": gen_demo, "play": gen_play, "save": gen_save, "finale": gen_finale}
+       "demo": gen_demo, "play": gen_play, "save": gen_save, "finale": gen_finale,
+       "pwad": gen_pwad, "timedemo": gen_timedemo, "flags": gen_flags,
+       "compat": gen_compat}
 
 
 def main():

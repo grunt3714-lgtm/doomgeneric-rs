@@ -66,6 +66,14 @@ parity:
     - {id: intermission, what: "Intermission screens (kills/items/secrets/time tallies)", kind: behaviour, checks: [diff-finale]}
     - {id: finale, what: "Episode and game end text screens, bunny/cast sequences", kind: behaviour, checks: [diff-finale]}
     - {id: speed, what: "Not slower than the C version on the same machine", kind: performance, checks: [speed]}
+    # Task 2075 (parity-list): behaviours of doomgeneric that no item or generator
+    # category reached. The first three are gaps the port does not implement yet
+    # (diff-file-pwad, diff-timedemo, diff-flags fail on the current port and will
+    # open cover tasks); diff-compat already matches and only adds coverage.
+    - {id: file-pwads, what: "Loading extra WAD files with -file: a valid PWAD is added (its lumps win the lookup), an unopenable or non-WAD file is silently ignored, modifiedgame is set", kind: behaviour, checks: [diff-file-pwad]}
+    - {id: demo-select, what: "Playing a named IWAD demo with -playdemo and -timedemo: single-demo mode, the timing-demo exit, and -nodraw disabling rendering", kind: behaviour, checks: [diff-timedemo]}
+    - {id: cmdline-flags, what: "Command-line flags -turbo (movement scaling, clamped 10..400), -testcontrols (autostart E1M1, function keys off) and -devparm (F1 takes a screenshot)", kind: flag, checks: [diff-flags]}
+    - {id: gameversion, what: "Compatibility versions (-gameversion ultimate/chex/final/final2/hacx), mission selection (-pack) and episode selection (-episode)", kind: flag, checks: [diff-compat]}
     - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
     - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}
@@ -198,6 +206,28 @@ checks:
      generator_command: "python3 scripts/swarm/gen.py finale",
      reference_command: "python3 scripts/swarm/run.py ref all",
      command: "python3 scripts/swarm/run.py port all"}
+  # Task 2075 (parity-list): the state filter keeps these clear of the unported
+  # 3D renderer, so a failure is this behaviour and not the renderer lane.
+  - {id: diff-file-pwad, kind: differential, required: false, cases: 8, timeout_s: 1800, determinism: {single_thread: true},
+     description: "-file PWAD loading: a synthesised PWAD, a missing file, a non-WAD file and several files after one -file load or are silently ignored exactly as doomgeneric does",
+     generator_command: "python3 scripts/swarm/gen.py pwad",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-timedemo, kind: differential, required: false, cases: 8, timeout_s: 3600, determinism: {single_thread: true},
+     description: "named demo selection: -playdemo, -timedemo and -timedemo -nodraw play the same IWAD demo to the same game state",
+     generator_command: "python3 scripts/swarm/gen.py timedemo",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-flags, kind: differential, required: false, cases: 10, timeout_s: 1800, determinism: {single_thread: true},
+     description: "-turbo movement scaling, -testcontrols autostart and the -devparm F1 screenshot (DOOMnn.pcx in the work dir) match",
+     generator_command: "python3 scripts/swarm/gen.py flags",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
+  - {id: diff-compat, kind: differential, required: false, cases: 8, timeout_s: 1800, determinism: {single_thread: true},
+     description: "-gameversion compatibility, -pack mission and -episode selection start the same game (already matches; adds coverage)",
+     generator_command: "python3 scripts/swarm/gen.py compat",
+     reference_command: "python3 scripts/swarm/run.py ref state",
+     command: "python3 scripts/swarm/run.py port state"}
   - id: speed
     kind: test-suite
     required: false
