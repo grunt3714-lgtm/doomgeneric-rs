@@ -267,8 +267,8 @@ impl Engine {
             }
             // P_TryMove already moved the thing (and a crossed teleport line
             // may have moved it elsewhere); nothing else writes x/y here.
-            if !self.p_try_move(mobj, ptryx, ptryy) {
-                self.move_blocked(mobj, &mut xmove, &mut ymove);
+            if !self.p_try_move(mobj, ptryx, ptryy) && self.move_blocked(mobj) {
+                return; // C: P_RemoveMobj against the sky, then `return`
             }
             if xmove == 0 && ymove == 0 {
                 break;
@@ -326,7 +326,8 @@ impl Engine {
     }
 
     /// The `P_TryMove`-failed branch of `P_XYMovement`.
-    fn move_blocked(&mut self, mobj: u32, xmove: &mut i32, ymove: &mut i32) {
+    /// Returns true if the mobj was removed (C returns from P_XYMovement).
+    fn move_blocked(&mut self, mobj: u32) -> bool {
         let i = mobj as usize;
         if self.thinkers[i].player.is_some() {
             self.p_slide_move(mobj);
@@ -339,19 +340,18 @@ impl Engine {
                 if let Some(b) = back {
                     if sky as i32 == self.skyflatnum {
                         self.p_remove_mobj(mobj);
-                        *xmove = 0;
-                        *ymove = 0;
-                        return;
+                        return true;
                     }
                 }
             }
+            // C does not stop the move loop here: the remaining half step is
+            // still tried (the exploded missile is no longer MF_MISSILE).
             self.p_explode_missile(mobj);
-            *xmove = 0;
-            *ymove = 0;
         } else {
             self.thinkers[i].momx = 0;
             self.thinkers[i].momy = 0;
         }
+        false
     }
 
     /// `P_ZMovement` (p_mobj.c).
@@ -389,7 +389,7 @@ impl Engine {
                         self.thinkers[i].y.wrapping_sub(self.thinkers[t as usize].y),
                     );
                     let delta = (self.thinkers[t as usize].z
-                        + (self.thinkers[t as usize].height >> 1))
+                        + (self.thinkers[i].height >> 1)) // C: mo->height, not the target's
                         .wrapping_sub(self.thinkers[i].z);
                     if delta < 0 && dist < -(delta * 3) {
                         self.thinkers[i].z -= FLOATSPEED;
@@ -615,13 +615,15 @@ impl Engine {
         };
         let fog2 = self.p_spawn_mobj(x, y, dest_floor, MT_TFOG);
         self.s_start_sound(fog2 as i32, info::sfx_telept);
-        let z = if self.thinkers[mobj as usize].flags & MF_SPAWNCEILING != 0 {
+        // C tests mobj->info->flags (not the live flags) and the spawn
+        // point's MTF_AMBUSH option (not the live MF_AMBUSH flag).
+        let type_ = self.thinkers[mobj as usize].type_ as u16;
+        let z = if MOBJINFO[type_ as usize].flags & MF_SPAWNCEILING != 0 {
             ONCEILINGZ
         } else {
             ONFLOORZ
         };
-        let type_ = self.thinkers[mobj as usize].type_ as u16;
-        let amb = self.thinkers[mobj as usize].flags & MF_AMBUSH != 0;
+        let amb = self.thinkers[mobj as usize].spawnpoint[4] & 8 != 0;
         let mo = self.p_spawn_mobj(x, y, z, type_);
         self.thinkers[mo as usize].spawnpoint = self.thinkers[mobj as usize].spawnpoint;
         self.thinkers[mo as usize].angle =
