@@ -285,6 +285,17 @@ pub struct RData {
     pub screenheightarray: [i16; SW],
 }
 
+/// The bytes `R_GetColumn` resolves a column to: C returns a `byte*` into
+/// either the cached patch lump or the lazily-built composite block, and the
+/// port hands back a borrow of the same bytes from whichever owner holds
+/// them, so the column is never copied.
+pub enum ColumnRef<'s, 'w> {
+    /// Patch column: the cached patch lump's bytes from `ofs`.
+    Lump(&'w [u8]),
+    /// Composited column: the texture's composite block from `ofs`.
+    Composite(&'s [u8]),
+}
+
 impl RData {
     /// Zeroed state, matching the C's zero-initialised globals and static
     /// arrays. `R_InitData` fills the caches; the render arrays stay zero.
@@ -637,6 +648,42 @@ impl RData {
         // Z_ChangeTag(block, PU_CACHE): the port keeps the block; no-op.
     }
 
+    /// `R_GetColumn` (r_data.c:383): resolve one column of a texture to its
+    /// bytes. C returns `W_CacheLumpNum(lump, PU_CACHE) + ofs` when the column
+    /// is a patch column, and the lazily-composited block plus `ofs` when it
+    /// is composite (`lump <= 0`); the port hands back a borrow of the same
+    /// bytes from whichever owner holds them, so the column is never copied.
+    pub fn r_get_column<'s, 'w>(
+        &'s mut self,
+        tex: i32,
+        col: i32,
+        wads: &'w mut Wads,
+    ) -> ColumnRef<'s, 'w> {
+        let ti = tex as usize;
+        // C: col &= texturewidthmask[tex] (two's-complement AND; a negative
+        // col lands inside the mask exactly as in C).
+        let col = col & self.texturewidthmask[ti];
+        let lump = self.texturecolumnlump[ti][col as usize];
+        let ofs = self.texturecolumnofs[ti][col as usize] as usize;
+
+        // C: if (lump > 0) return W_CacheLumpNum(lump, PU_CACHE) + ofs;
+        if lump > 0 {
+            wads.cache_lump_num(lump as usize, PU_CACHE);
+            return ColumnRef::Lump(&wads.lump_data(lump as usize)[ofs..]);
+        }
+
+        // C: if (!texturecomposite[tex]) R_GenerateComposite(tex);
+        if self.texturecomposite[ti].is_none() {
+            self.r_generate_composite(tex, wads);
+        }
+        match self.texturecomposite[ti] {
+            Some(ref block) => ColumnRef::Composite(&block[ofs..]),
+            None => crate::engine::i_error(&format!(
+                "R_GetColumn: texture {tex} has no composite block"
+            )),
+        }
+    }
+
     /// `R_InitFlats` (r_data.c:637): locate the flat range and its translation
     /// table.
     fn r_init_flats(&mut self, wads: &mut Wads) {
@@ -825,5 +872,156 @@ impl crate::engine::Engine {
             }
         }
         self.rdata.spritememory = spritememory;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Locate freedoom1.wad the way the sibling test modules do: skip rather
+    /// than fail outside the test image.
+    fn iwad_path() -> Option<PathBuf> {
+        let mut cands = Vec::new();
+        if let Ok(dir) = std::env::var("DOOM_IWAD_DIR") {
+            cands.push(PathBuf::from(dir).join("freedoom1.wad"));
+        }
+        cands.push(PathBuf::from("/opt/freedoom/freedoom1.wad"));
+        cands.into_iter().find(|p| p.is_file())
+    }
+
+    fn loaded() -> Option<(RData, Wads)> {
+        let path = iwad_path()?;
+        let mut wads = Wads::new();
+        wads.add_file(path.to_str()?).ok()?;
+        let mut rd = RData::new();
+        rd.r_init_data(&mut wads);
+        Some((rd, wads))
+    }
+
+    /// A patch column (`lump > 0`) resolves to the cached patch lump's bytes
+    /// from `ofs` — C's `W_CacheLumpNum(lump, PU_CACHE) + ofs`.
+    #[test]
+    fn r_get_column_patch_columns_return_lump_bytes() {
+        let Some((mut rd, mut wads)) = loaded() else { return };
+        let mut checked = 0;
+        'outer: for ti in 0..rd.numtextures as usize {
+            for col in 0..rd.textures[ti].width as usize {
+                let lump = rd.texturecolumnlump[ti][col];
+                if lump <= 0 {
+                    continue;
+                }
+                let ofs = rd.texturecolumnofs[ti][col] as usize;
+                // Cache first so the expected bytes can be copied out before
+                // the call re-borrows wads mutably.
+                wads.cache_lump_num(lump as usize, PU_CACHE);
+                let expected: Vec<u8> = wads.lump_data(lump as usize)[ofs..].to_vec();
+                {
+                    let got = rd.r_get_column(ti as i32, col as i32, &mut wads);
+                    assert!(
+                        matches!(got, ColumnRef::Lump(_)),
+                        "tex {ti} col {col}: expected Lump for lump {lump}"
+                    );
+                    let got_s = match got {
+                        ColumnRef::Lump(b) | ColumnRef::Composite(b) => b,
+                    };
+                    assert_eq!(got_s, expected.as_slice(), "tex {ti} col {col}");
+                }
+                checked += 1;
+                if checked >= 64 {
+                    break 'outer;
+                }
+            }
+        }
+        assert!(checked > 0, "no patch column found in freedoom1.wad");
+    }
+
+    /// C: `col &= texturewidthmask[tex]` — a negative column folds onto the
+    /// masked column (two's-complement AND), so `-1` and `mask` agree.
+    #[test]
+    fn r_get_column_masks_negative_columns_like_c() {
+        let Some((mut rd, mut wads)) = loaded() else { return };
+        if rd.numtextures == 0 || rd.textures[0].width == 0 {
+            return;
+        }
+        let mask = rd.texturewidthmask[0];
+        let a: Vec<u8> = {
+            let g = rd.r_get_column(0, -1, &mut wads);
+            match g {
+                ColumnRef::Lump(b) | ColumnRef::Composite(b) => b.to_vec(),
+            }
+        };
+        let b: Vec<u8> = {
+            let g = rd.r_get_column(0, mask, &mut wads);
+            match g {
+                ColumnRef::Lump(b) | ColumnRef::Composite(b) => b.to_vec(),
+            }
+        };
+        assert_eq!(a, b, "col -1 and col mask must resolve to the same bytes");
+    }
+
+    /// A composite column (`lump <= 0`) generates the block lazily on first
+    /// use (C: `if (!texturecomposite[tex]) R_GenerateComposite(tex)`) and
+    /// resolves inside it from `ofs`.
+    #[test]
+    fn r_get_column_generates_composite_lazily() {
+        let Some((mut rd, mut wads)) = loaded() else { return };
+        // Prefer a genuine composite column if this wad has one.
+        let mut found: Option<(usize, usize)> = None;
+        'scan: for ti in 0..rd.numtextures as usize {
+            if rd.texturecompositesize[ti] <= 0 {
+                continue;
+            }
+            for col in 0..rd.textures[ti].width as usize {
+                if rd.texturecolumnlump[ti][col] <= 0 {
+                    found = Some((ti, col));
+                    break 'scan;
+                }
+            }
+        }
+        if let Some((ti, col)) = found {
+            let ofs = rd.texturecolumnofs[ti][col] as usize;
+            assert!(
+                rd.texturecomposite[ti].is_none(),
+                "the block must not exist before the first call"
+            );
+            let copy: Vec<u8> = {
+                let g = rd.r_get_column(ti as i32, col as i32, &mut wads);
+                assert!(matches!(g, ColumnRef::Composite(_)));
+                match g {
+                    ColumnRef::Lump(b) | ColumnRef::Composite(b) => b.to_vec(),
+                }
+            };
+            let block = rd.texturecomposite[ti].clone().expect("generated block");
+            assert_eq!(block.len() as i32, rd.texturecompositesize[ti]);
+            assert_eq!(copy, block[ofs..]);
+            return;
+        }
+        // No genuine composite column in this wad: synthesise the lazy path on
+        // texture 0 — clear one column's patch and its ofs (what
+        // R_GenerateLookup leaves for composite columns), then let
+        // R_GetColumn build the block.
+        let w = rd.textures[0].width as i64;
+        let h = rd.textures[0].height as i64;
+        if w * h > i16::MAX as i64 {
+            return; // compositesize is a short in C too; skip the synthetic
+        }
+        rd.texturecolumnlump[0][0] = -1;
+        rd.texturecolumnofs[0][0] = 0;
+        rd.texturecomposite[0] = None;
+        rd.texturecompositesize[0] = (w * h) as i32;
+        let _copy: Vec<u8> = {
+            let g = rd.r_get_column(0, 0, &mut wads);
+            assert!(matches!(g, ColumnRef::Composite(_)));
+            match g {
+                ColumnRef::Lump(b) | ColumnRef::Composite(b) => b.to_vec(),
+            }
+        };
+        assert!(rd.texturecomposite[0].is_some(), "the block must be generated");
+        assert_eq!(
+            rd.texturecomposite[0].as_ref().unwrap().len(),
+            (w * h) as usize
+        );
     }
 }
