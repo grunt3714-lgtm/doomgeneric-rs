@@ -91,10 +91,22 @@ parity:
     # reference) are out of scope per the netgame exclusion; mouse/joystick and
     # DEHACKED/merge likewise. The PR body carries the full gap analysis and the
     # generator-case design for each item. Manifest changes need 2 approvals.
-    - {id: loadgame, what: "-loadgame N: start-up loads save slot N (d_main.c:1748) and the game continues identically from the first frame; autostart is set", kind: flag, checks: [diff-save]}
-    - {id: statdump, what: "-statdump FILE: at exit doomgeneric writes a statistics dump (statdump.c: per-level kills/items/secrets/scoring and totals); the written file's bytes match", kind: flag, checks: [diff-save]}
+    - {id: loadgame, what: "-loadgame N: UNTESTABLE with the current harness, and the parity list records why. The happy path (load an existing save, d_main.c:1748) needs a pre-seeded WORKDIR, which the harness cannot provide (it starts empty and no act pre-creates a save). The only reachable path is the empty slot, and there the reference SEGFAULTS (deterministic: G_DoLoadGame's fopen fails and returns after gameaction was reset, g_game.c:1556; measured RC=139, empty trace) while the port starts normally - a cover task must NOT ask the port to reproduce a crash. Revisit if the harness gains WORKDIR pre-seeding or doomgeneric fixes the crash", kind: flag, checks: [diff-save]}
+    - {id: statdump, what: "-statdump FILE: StatDump is compiled out of the harness build (ORIGCODE undefined, statdump.c:343), so the flag registers a no-op I_AtExit callback (d_main.c:1790) and NO statistics file is ever written - the old text of this item described a dump that the reference build cannot produce. The generator case (gen_save) pins that the port writes none either: a STATS file would appear in the G lines; measured ref/port state-filtered traces identical", kind: flag, checks: [diff-save]}
     - {id: startup-errors, what: "Start-up discovery and diagnostics: -iwad <path> plus the -search / -localsearch IWAD search (d_main.c:1204,1232) and the stdout messages doomgeneric prints when no IWAD is found or a WAD cannot be opened", kind: behaviour, checks: [diff-title]}
     - {id: special-donut, what: "The -donut sector special (p_spec.c:1208, reached only from the -donut command line) is a rare special no generator reaches yet; a case must warp to the right map/sector to exercise it (exact effect to confirm during generator design)", kind: behaviour, checks: [diff-play-state]}
+    # Task 2264 (parity gap sweep, verified against the reference source at ec27624).
+    # Two new flags no item or generator reached, each with a generator case in this
+    # PR (gen_compat: -spechit; gen_misc: -extraconfig); two Task-2222 items above
+    # corrected to what the harness build can actually exhibit, with their cases in
+    # gen_save (-statdump). A check the port does not match yet opens cover tasks,
+    # as in 2075/2142/2168. The PR body carries the full gap analysis, including
+    # candidates swept and rejected (-deathmatch/-altdeath are netgame-gated and the
+    # netgame item excludes them; -extraconfig's collection is frontend-only;
+    # -query/-dedicated need network; -dup/-timer/-avg are net; ORIGCODE-off blocks
+    # hide several paths). Manifest changes need 2 approvals.
+    - {id: spechit-magic, what: "-spechit N overrides the magic address used to emulate spechit overruns (p_map.c:1405-1419, SpechitOverrun; default 0x01C09C98). An overrun needs a line special hitting 9+ things, which no shipped map reaches in these cases, so the case pins that the flag parses and changes nothing else: state and written files must match a run without it (measured: 3/3 cases, ref/port state-filtered identical)", kind: flag, checks: [diff-compat]}
+    - {id: extraconfig, what: "-extraconfig FILE loads a second config collection whose variables are all SDL frontend settings (m_config.c:684 extra_defaults_list: graphical_startup, fullscreen, aspect_ratio_correct, ...), inert in the headless reference build. Measured: the state-filtered trace is byte-identical with and without the flag, so the case pins that the port shows the same no-effect", kind: flag, checks: [diff-misc]}
     - {id: netgame, what: "Network/multiplayer code (d_net, net_*, -net, deathmatch)", excluded: "Owner: multiplayer and netcode are out of scope."}
     - {id: mouse-joystick, what: "Mouse and joystick input", excluded: "doomgeneric's DG_GetKey interface delivers keyboard events only."}
     - {id: dehacked-merge, what: "DEHACKED and WAD merging", excluded: "Compiled out in doomgeneric (doomfeatures.h)."}

@@ -237,6 +237,18 @@ def gen_play(r):
 
 def gen_save(r):
     iwad = r.choice(IWADS)
+    k = r.random()
+    if k < 0.15:
+        # -statdump STATS. StatDump is compiled out of the reference build
+        # (ORIGCODE undefined in ref/harness/Makefile, statdump.c), so the
+        # flag registers a no-op callback and no file is ever written; the
+        # case pins that the port writes none either - a STATS file would
+        # show up in the G lines. Measured: ref and port traces identical.
+        args = play_args(r, iwad, fast=False) + ["-statdump", "STATS"]
+        frames = r.randint(300, 800)
+        kk = Keys()
+        random_play(r, kk, 2, frames, menus=False)
+        return header(iwad, frames, args) + kk.lines()
     frames = r.randint(300, 1200)
     # Never -fast here: with -fast every G_InitNew (loading calls it) halves
     # the demons' state tics again, a vanilla bug doomgeneric keeps; after a
@@ -389,17 +401,30 @@ GAMEVERSIONS = ["ultimate", "chex", "final", "final2", "hacx"]
 
 def gen_compat(r):
     k = r.random()
-    if k < 0.6:
+    if k < 0.5:
         iwad = r.choice(IWADS)
         args = ["-gameversion", r.choice(GAMEVERSIONS)]
-    elif k < 0.8:
+    elif k < 0.65:
         # -pack only applies to a Doom II family IWAD.
         iwad = "freedoom2.wad"
         args = ["-pack", r.choice(["doom2", "tnt", "plutonia"])]
-    else:
+    elif k < 0.8:
         # -episode autostarts a new game on that episode.
         iwad = r.choice(IWADS)
         args = ["-episode", str(r.randint(1, 4))]
+    else:
+        # -spechit overrides the magic address used to emulate spechit
+        # overruns (p_map.c SpechitOverrun; default 0x01C09C98). An overrun
+        # needs a line special that hits 9+ things, which no shipped map
+        # reaches in these cases, so the case proves the flag parses and
+        # changes nothing else: a port that crashes on it, or lets it alter
+        # state or the written files, diverges here.
+        iwad = r.choice(IWADS)
+        args = warp_args(r, iwad) + ["-spechit", str(r.randint(1 << 24, 9 << 24))]
+        frames = r.randint(100, 300)
+        kk = Keys()
+        random_play(r, kk, 2, frames, menus=False)
+        return header(iwad, frames, args) + kk.lines()
     return header(iwad, r.randint(100, 300), args)
 
 
@@ -437,6 +462,22 @@ def gen_misc(r):
         args = warp_args(r, iwad) + ["-skill", str(r.randint(1, 4)),
                                      "-record", "rec%d" % r.randint(0, 9), "-longtics"]
         frames = r.randint(200, 700)
+        kk = Keys()
+        random_play(r, kk, 2, frames, menus=False)
+        return header(iwad, frames, args) + kk.lines()
+    if k < 0.88:
+        # -extraconfig loads a second config collection whose variables are
+        # all SDL frontend settings (m_config.c extra_defaults_list:
+        # graphical_startup, fullscreen, aspect_ratio_correct, ...), inert in
+        # the headless reference build. Measured: the state-filtered trace is
+        # byte-identical with and without the flag, so the case pins that the
+        # port shows the same no-effect (a port that applied it would diverge).
+        path = os.path.join(aux_dir(), "extra.cfg")
+        with open(path, "w") as f:
+            f.write("fullscreen %d\naspect_ratio_correct %d\n"
+                    % (r.randint(0, 1), r.randint(0, 1)))
+        args = ["-extraconfig", path] + warp_args(r, iwad)
+        frames = r.randint(100, 300)
         kk = Keys()
         random_play(r, kk, 2, frames, menus=False)
         return header(iwad, frames, args) + kk.lines()
