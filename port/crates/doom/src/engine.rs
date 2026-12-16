@@ -14,6 +14,7 @@ use crate::hu::Hu;
 use crate::m_random::Random;
 use crate::p_maputl::{DivLine, Intercept, MAXINTERCEPTS};
 use crate::p_setup::Level;
+use crate::r_data::RData;
 use crate::sound::{Channel, MusicInfo, NUMMUSIC, NUMSFX, SNDDEVICE_SB};
 use crate::stubs::*;
 use crate::w_wad::Wads;
@@ -462,6 +463,9 @@ pub struct Engine {
     pub scaledviewwidth: i32,
     pub viewangletox: Vec<i32>,
     pub xtoviewangle: Vec<i32>,
+    /// r_data.c's caches (`R_InitData`) plus the render working state that
+    /// exists for the renderer lane (tasks 1906-1908). Nothing reads it yet.
+    pub rdata: RData,
     /// `itemrespawnque[ITEMQUESIZE]` / `itemrespawntime[ITEMQUESIZE]` /
     /// `iquehead` / `iquetail` (p_mobj.c): the dropped-item respawn queue.
     pub itemrespawnque: Vec<[i32; 5]>,
@@ -774,6 +778,7 @@ impl Engine {
             scaledviewwidth: 0,
             viewangletox: Vec::new(),
             xtoviewangle: Vec::new(),
+            rdata: RData::new(),
             itemrespawnque: Vec::new(),
             itemrespawntime: Vec::new(),
             iquehead: 0,
