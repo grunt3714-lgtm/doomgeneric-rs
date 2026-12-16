@@ -94,6 +94,14 @@ const KEY_MAP_GRID: i32 = 'g' as i32;
 const KEY_MAP_MARK: i32 = 'm' as i32;
 const KEY_MAP_CLEARMARK: i32 = 'c' as i32;
 
+// am_map.h:26-28 — the automap notify "characters" that AM_Start/AM_Stop hand
+// to ST_Responder via their static st_notify events. AM_Stop's event has its
+// type field literally 0 (ev_keydown), so ST_Responder's keydown branch feeds
+// AM_MSGEXITED to every cheat-sequence check as a typed character; its low
+// byte is 0, which matches no sequence character and resets each bank's match
+// state (see am_stop).
+const AM_MSGEXITED: i32 = (('a' as i32) << 24) + (('m' as i32) << 16) + (('x' as i32) << 8);
+
 // deh_misc.h cheat-effect defaults. DEH_String is the identity (FEATURE_DEH
 // is undefined), so the compile-time defaults are the only values.
 const DEH_GOD_MODE_HEALTH: i32 = 100;
@@ -1128,11 +1136,24 @@ impl Engine {
         }
     }
 
-    /// `AM_Stop` (am_map.c:546). The C also unloads the automap pics and
-    /// posts an `AM_MSGEXITED` notify to ST_Responder (status-bar state);
-    /// neither exists in this port, so only the state-affecting parts remain.
+    /// `AM_Stop` (am_map.c:546). The C also unloads the automap pics
+    /// (renderer state, not modeled). The `AM_MSGEXITED` notify is load-
+    /// bearing and must be replicated: the C hands ST_Responder the static
+    /// event `{ 0, ev_keyup, AM_MSGEXITED, 0 }` — its `type` field is
+    /// literally 0 (`ev_keydown`), so ST_Responder's keydown branch treats
+    /// `data2` = AM_MSGEXITED as a typed character. Its low byte is 0, which
+    /// matches no cheat-sequence character, so every cheat bank's match state
+    /// resets — cheat banks are engine state the state hash reads (a half-
+    /// typed `idkfa`/`idbehold?` sequence surviving an automap close would
+    /// diverge). Order matches the C: `automapactive = false`, notify,
+    /// `stopped = true`.
     pub fn am_stop(&mut self) {
         self.automapactive = false;
+        let mut ev = Event::default();
+        ev.typ = EV_KEYDOWN; // 0 — am_map.c's initializer leaves `type` at 0
+        ev.data1 = EV_KEYUP; // 1 — the initializer's second field is ev_keyup
+        ev.data2 = AM_MSGEXITED;
+        self.st_responder(&ev);
         self.am_stopped = true;
     }
 
