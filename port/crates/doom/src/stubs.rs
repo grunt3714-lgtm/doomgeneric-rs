@@ -179,12 +179,6 @@ impl Engine {
     /// `setsizeneeded`. The size variables are read by the renderer and by
     /// `HUlib_eraseTextLine` (hu.rs) — both level-play only; the title
     /// screen runs neither.
-    /// `P_Init` (p_setup.c): registers the thing/sector function tables and
-    /// `R_InitSprites`. It spawns no thinkers and no sectors — the title
-    /// screen's thinker list and `numsectors` stay empty/zero, which the
-    /// state hash confirms (S(0) has none).
-    pub fn p_init(&mut self) {}
-
     /// `ST_Init` (st_stuff.c): the status-bar state; drawn only in
     /// `GS_LEVEL`.
     pub fn st_init(&mut self) {}

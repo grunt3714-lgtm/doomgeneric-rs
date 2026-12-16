@@ -158,6 +158,10 @@ pub struct Engine {
     pub skytexture: i32,
     /// `starttime` (g_game.c): `I_GetTime()` when a timing demo began.
     pub starttime: i32,
+    /// `precache` (g_game.c:141): "if true, load all graphics at start" —
+    /// the C global defaults to TRUE. Demo init toggles it false around
+    /// `G_InitNew` (g_game.c:2208-2210, mirrored in game.rs); when true,
+    /// `P_SetupLevel` calls `R_PrecacheLevel` (p_setup.c:835).
     pub precache: bool,
     pub testcontrols: bool,
     pub testcontrols_mousespeed: i32,
@@ -479,6 +483,13 @@ pub struct Engine {
     pub iquetail: i32,
     /// `respawnmonsters` (g_game.c; nightmare respawns).
     pub respawnmonsters: bool,
+    /// `modifiedgame` (w_main.c:32): set by `W_ParseCommandLine` when the
+    /// command line carries `-file`/`-merge` options (d_main.c:1454). The
+    /// port's `w_parse_command_line` rejects those options (`unimplemented`),
+    /// so this stays false — the `R_InitSpriteDefs` branch that reads it
+    /// (r_things.c:207) always takes the `patched = l` path, as it does on
+    /// every check run.
+    pub modifiedgame: bool,
     // ---- p_sight.c / p_enemy.c / p_pspr.c globals (task 1770) ----
     /// `sightzstart` (p_sight.c).
     pub sightzstart: i32,
@@ -582,7 +593,7 @@ impl Engine {
             skyflatnum: 0,
             skytexture: 0,
             starttime: 0,
-            precache: false,
+            precache: true,
             testcontrols: false,
             testcontrols_mousespeed: 0,
             gametic: 0,
@@ -788,6 +799,7 @@ impl Engine {
             iquehead: 0,
             iquetail: 0,
             respawnmonsters: false,
+            modifiedgame: false,
             sightzstart: 0,
             strace: DivLine::default(),
             t2x: 0,
@@ -858,6 +870,21 @@ impl Engine {
         // sector_thinglist: one i32 per sector, -1 = NULL.
         self.sector_thinglist = vec![-1i32; lvl.sectors.len()];
         self.level = Some(lvl);
+
+        // P_LoadSideDefs (p_setup.c:491-493) resolves each sidedef's texture
+        // names to texture numbers at load time. The port's `Side` keeps the
+        // names (`p_spec`'s switch list and `p_saveg` index by them) and
+        // carries the resolved numbers alongside for `R_PrecacheLevel` and
+        // the renderer lane (task 1907).
+        {
+            let rdata = &self.rdata;
+            let lvl = self.level.as_mut().unwrap();
+            for side in lvl.sides.iter_mut() {
+                side.toptexture_num = rdata.r_texture_num_for_name(&side.toptexture);
+                side.midtexture_num = rdata.r_texture_num_for_name(&side.midtexture);
+                side.bottomtexture_num = rdata.r_texture_num_for_name(&side.bottomtexture);
+            }
+        }
         // The C's global `numsectors` / `sectors` ARE the live map and are
         // updated by P_LoadSectors the moment the new map is loaded, so any
         // code that runs later in the same tic (P_CheckSight indexes
@@ -915,6 +942,14 @@ impl Engine {
         self.iquehead = 0;
         self.iquetail = 0;
         self.p_spawn_specials();
+
+        // P_SetupLevel (p_setup.c:835): precache the level's graphics behind
+        // the `precache` flag. Demo-playback initialization runs with
+        // precache=false (g_game.c:2208) and `R_PrecacheLevel` returns early
+        // on demoplayback anyway — timing-demo cases never reach it.
+        if self.precache {
+            self.r_precache_level();
+        }
     }
 
     /// Install the platform. Must happen before [`Engine::doom_main`];
@@ -944,7 +979,9 @@ impl Engine {
         self.w_check_correct_iwad();
         self.d_identify_version();
         self.init_game_version();
-        self.w_parse_command_line();
+        // d_main.c:1454: `modifiedgame = W_ParseCommandLine();` — the port's
+        // parser rejects -file/-merge, so this stays false (see the field).
+        self.modifiedgame = self.w_parse_command_line();
         // Demo selection (d_main.c:1467) runs before W_GenerateHashTable in
         // the C, so an added demo file is inside the hash table.
         self.d_check_demo_parms();

@@ -24,17 +24,20 @@
 //! Deliberately deferred, because they belong to other parity tasks and this
 //! module must not invent their behaviour:
 //!
-//! - **Sidedef texture numbers.** `R_TextureNumForName` resolves through the
-//!   renderer's texture hash table (`R_CheckTextureNumForName`, r_data.c),
-//!   which is the renderer task's. The sidedef's three texture *names* are
-//!   loaded verbatim here; number resolution lands with the renderer.
+//! - **Sidedef texture numbers.** The three texture *names* are loaded
+//!   verbatim here; the numbers are resolved at load time by
+//!   `Engine::load_level` through `RData::r_texture_num_for_name`, mirroring
+//!   `P_LoadSideDefs` (p_setup.c:491-493) — the port keeps both, names for
+//!   `p_spec`/`p_saveg` and numbers for `R_PrecacheLevel` (task 1907).
 //! - **Thing spawning.** `P_LoadThings` counts and filters things exactly as
 //!   the C does (including the `!commercial` monster filter and its `break`),
 //!   but `P_SpawnMapThing` spawns `mobj_t`s, which is the gameplay task. The
 //!   filtered thing list is recorded so the count matches.
 //! - **Sector `thinglist` / `soundtarget` / `specialdata`, `P_InitThinkers`,
-//!   `P_SpawnSpecials`, `R_PrecacheLevel`, deathmatch spawn.** All mobj- or
-//!   renderer- or gameplay-dependent; they touch no map geometry.
+//!   `P_SpawnSpecials`, deathmatch spawn.** All mobj- or renderer- or
+//!   gameplay-dependent; they touch no map geometry. (`R_PrecacheLevel`
+//!   itself landed in `r_data.rs`, task 1907, called from
+//!   `Engine::load_level`.)
 //!
 //! The glass-hack edge case in `P_LoadSegs` (a two-sided line whose back
 //! sidenum is out of range points at a zeroed "null sector") only occurs in
@@ -200,6 +203,15 @@ pub struct Side {
     pub toptexture: [u8; 8],
     pub bottomtexture: [u8; 8],
     pub midtexture: [u8; 8],
+    /// Resolved texture numbers — `P_LoadSideDefs` (p_setup.c:491-493)
+    /// resolves C's `side_t.toptexture`/`midtexture`/`bottomtexture` at load
+    /// time. The port keeps the names above (`p_spec`'s switch list and
+    /// `p_saveg` index by them) and carries the numbers alongside for
+    /// `R_PrecacheLevel` and the renderer lane (task 1907). Resolved by
+    /// `Engine::load_level`; 0 until then.
+    pub toptexture_num: i32,
+    pub midtexture_num: i32,
+    pub bottomtexture_num: i32,
     /// The sector this side faces (`side_t.sector`); always present for a
     /// well-formed map.
     pub sector: Option<usize>,
@@ -539,6 +551,10 @@ fn load_sidedefs(wads: &mut Wads, lump: usize) -> Vec<Side> {
             toptexture,
             bottomtexture,
             midtexture,
+            // resolved by Engine::load_level (P_LoadSideDefs, p_setup.c:491)
+            toptexture_num: 0,
+            midtexture_num: 0,
+            bottomtexture_num: 0,
             sector: Some(sector as usize),
         });
     }
@@ -910,6 +926,18 @@ fn group_lines(lvl: &mut Level) {
         block = (bbox[BOXLEFT].wrapping_sub(bmap_orgx).wrapping_sub(MAXRADIUS)) >> MAPBLOCKSHIFT;
         block = if block < 0 { 0 } else { block };
         sec.blockbox[BOXLEFT] = block;
+    }
+}
+
+impl crate::engine::Engine {
+    /// `P_Init` (p_setup.c:846): `P_InitSwitchList`, `P_InitPicAnims` and
+    /// `R_InitSprites(sprnames)`. The first two belong to the switch/texture
+    /// lanes (unported — they only populate tables the renderer reads); this
+    /// task lands `R_InitSprites` (r_things.rs) so `R_PrecacheLevel` has its
+    /// sprite frames. Called from `doom_main` after `r_init`, as in
+    /// d_main.c:1764-1767.
+    pub fn p_init(&mut self) {
+        self.r_init_sprites(&crate::info::SPRNAMES);
     }
 }
 #[cfg(test)]

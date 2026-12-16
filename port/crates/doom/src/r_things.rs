@@ -1,0 +1,290 @@
+//! The sprite-definition layer of `r_things.c`: `R_InitSprites`,
+//! `R_InitSpriteDefs` and `R_InstallSpriteLump` (task 1907).
+//!
+//! At startup `P_Init` (p_setup.c:846) calls `R_InitSprites` with the
+//! hardcoded `sprnames` list (info.c:32). For each name the lumps between
+//! `S_START` and `S_END` are scanned and the per-frame rotation matrices
+//! (`spriteframe_t`) are built; `R_PrecacheLevel` (r_data.rs) is the only
+//! consumer so far.
+//!
+//! C keeps `sprtemp` / `maxframe` / `spritename` as file-scope globals
+//! (r_things.c:88-90); the port threads them through as locals — a single
+//! startup caller, no reentrancy.
+
+use crate::engine::Engine;
+use crate::r_data::{SpriteDef, SpriteFrame};
+
+/// `R_InstallSpriteLump` rejects `frame >= 29` (r_things.c:109); C's
+/// `sprtemp` is that many entries (r_things.c:88).
+const MAXFRAME: usize = 29;
+
+/// `strncasecmp(lumpinfo[l].name, spritename, 4) == 0` — lump names are
+/// 8-byte NUL-padded and every spritename is 4 characters, so comparing the
+/// first four bytes case-insensitively matches C: strncasecmp stops at the
+/// NUL or at 4 characters, and a NUL inside the name's first 4 bytes then
+/// compares unequal against the letter, as in C.
+fn name_matches4(name: &[u8; 8], spritename: &str) -> bool {
+    name.iter()
+        .zip(spritename.as_bytes())
+        .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+}
+
+/// `R_InstallSpriteLump` (r_things.c:97): record one sprite lump into the
+/// per-sprite `sprtemp` matrix. `lump` is the (possibly patched) lump
+/// number; the stored value is `lump - firstspritelump`, as in C.
+fn r_install_sprite_lump(
+    sprtemp: &mut [SpriteFrame; MAXFRAME],
+    maxframe: &mut i32,
+    spritename: &str,
+    firstspritelump: i32,
+    lump: i32,
+    frame: u32,
+    rotation: u32,
+    flipped: bool,
+) {
+    if frame >= MAXFRAME as u32 || rotation > 8 {
+        crate::engine::i_error(&format!(
+            "R_InstallSpriteLump: Bad frame characters in lump {lump}"));
+    }
+
+    if frame as i32 > *maxframe {
+        *maxframe = frame as i32;
+    }
+
+    let f = frame as usize;
+    if rotation == 0 {
+        // the lump should be used for all rotations
+        if sprtemp[f].rotate == 0 {
+            crate::engine::i_error(&format!(
+                "R_InitSprites: Sprite {spritename} frame {} has multip rot=0 lump",
+                (b'A' + frame as u8) as char));
+        }
+        if sprtemp[f].rotate == 1 {
+            crate::engine::i_error(&format!(
+                "R_InitSprites: Sprite {spritename} frame {} has rotations and a rot=0 lump",
+                (b'A' + frame as u8) as char));
+        }
+
+        sprtemp[f].rotate = 0;
+        for r in 0..8 {
+            sprtemp[f].lump[r] = (lump - firstspritelump) as i16;
+            sprtemp[f].flip[r] = flipped as u8;
+        }
+        return;
+    }
+
+    // the lump is only used for one rotation
+    if sprtemp[f].rotate == 0 {
+        crate::engine::i_error(&format!(
+            "R_InitSprites: Sprite {spritename} frame {} has rotations and a rot=0 lump",
+            (b'A' + frame as u8) as char));
+    }
+
+    sprtemp[f].rotate = 1;
+
+    // make 0 based
+    let rotation = rotation as usize - 1;
+    if sprtemp[f].lump[rotation] != -1 {
+        crate::engine::i_error(&format!(
+            "R_InitSprites: Sprite {spritename} : {} : {} has two lumps mapped to it",
+            (b'A' + frame as u8) as char,
+            (b'1' + rotation as u8) as char));
+    }
+
+    sprtemp[f].lump[rotation] = (lump - firstspritelump) as i16;
+    sprtemp[f].flip[rotation] = flipped as u8;
+}
+
+impl Engine {
+    /// `R_InitSprites` (r_things.c:291): called at program start from
+    /// `P_Init` (p_setup.c:851) with the hardcoded `sprnames` list. Fills
+    /// `negonearray` — C's `short negonearray[SCREENWIDTH]` (r_things.c:75),
+    /// already present in [`RData`](crate::r_data::RData) for the renderer
+    /// lane — and builds the sprite rotation matrices via
+    /// `R_InitSpriteDefs`.
+    pub fn r_init_sprites(&mut self, namelist: &[&str]) {
+        for slot in self.rdata.negonearray.iter_mut() {
+            *slot = -1;
+        }
+        self.r_init_sprite_defs(namelist);
+    }
+
+    /// `R_InitSpriteDefs` (r_things.c:167): build the rotation matrices for
+    /// every name in `namelist` by scanning the sprite lumps once per name.
+    fn r_init_sprite_defs(&mut self, namelist: &[&str]) {
+        // C counts the NULL-terminated list; the port's `SPRNAMES` const is
+        // the list without its NULL.
+        let numsprites = namelist.len() as i32;
+        if numsprites == 0 {
+            return;
+        }
+
+        let firstspritelump = self.rdata.firstspritelump;
+        let lastspritelump = self.rdata.lastspritelump;
+        let modifiedgame = self.modifiedgame;
+        let start = firstspritelump - 1;
+        let end = lastspritelump + 1;
+
+        let mut sprites: Vec<SpriteDef> = Vec::with_capacity(numsprites as usize);
+        for i in 0..numsprites as usize {
+            // DEH_String(namelist[i]) is the identity in the port (hu.rs).
+            let spritename = namelist[i];
+            // memset(sprtemp, -1, sizeof(sprtemp)): every byte 0xFF. C's
+            // `boolean` is `unsigned int` (doomtype.h:68), so the `rotate`
+            // sentinel reads as -1 through the `(int)` cast in the
+            // completeness switch; lump slots are -1, flip flags 0xFF.
+            let sentinel = SpriteFrame {
+                rotate: -1,
+                lump: [-1; 8],
+                flip: [0xFF; 8],
+            };
+            let mut sprtemp = [sentinel; MAXFRAME];
+            let mut maxframe: i32 = -1;
+
+            // scan all the lump names for each of the names, noting the
+            // highest frame letter. Just compare 4 characters.
+            for l in (start + 1) as usize..end as usize {
+                let name = self.wads.lump_name(l);
+                if !name_matches4(&name, spritename) {
+                    continue;
+                }
+                // C computes `frame`/`rotation` as ints and passes them as
+                // `unsigned`: a character below 'A'/'0' wraps huge and trips
+                // the `frame >= 29 || rotation > 8` check. Mirror the casts.
+                let frame = (name[4] as i32 - b'A' as i32) as u32;
+                let rotation = (name[5] as i32 - b'0' as i32) as u32;
+                // C patches the lump number through W_GetNumForName under
+                // modifiedgame; the flip variant always uses `l`
+                // (r_things.c:216). modifiedgame is only ever set by the
+                // -file/-merge command-line options, which the port's
+                // w_parse_command_line rejects — so this stays `l` here.
+                let patched = if modifiedgame {
+                    self.wads.get_num_for_name(&name) as i32
+                } else {
+                    l as i32
+                };
+                r_install_sprite_lump(
+                    &mut sprtemp,
+                    &mut maxframe,
+                    spritename,
+                    firstspritelump,
+                    patched,
+                    frame,
+                    rotation,
+                    false,
+                );
+                if name[6] != 0 {
+                    let frame = (name[6] as i32 - b'A' as i32) as u32;
+                    let rotation = (name[7] as i32 - b'0' as i32) as u32;
+                    r_install_sprite_lump(
+                        &mut sprtemp,
+                        &mut maxframe,
+                        spritename,
+                        firstspritelump,
+                        l as i32,
+                        frame,
+                        rotation,
+                        true,
+                    );
+                }
+            }
+
+            // check the frames that were found for completeness
+            if maxframe == -1 {
+                // C leaves `spriteframes` uninitialised (Z_Malloc) with
+                // numframes 0; nothing reads it.
+                sprites.push(SpriteDef {
+                    numframes: 0,
+                    spriteframes: Vec::new(),
+                });
+                continue;
+            }
+            maxframe += 1;
+            for frame in 0..maxframe {
+                // C's switch has no default; only the sentinel (-1) and the
+                // assigned values (0 = no rotations, 1 = rotations) occur.
+                match sprtemp[frame as usize].rotate {
+                    -1 => crate::engine::i_error(&format!(
+                        "R_InitSprites: No patches found for {spritename} frame {}",
+                        (b'A' + frame as u8) as char)),
+                    0 => {}
+                    1 => {
+                        for rotation in 0..8 {
+                            if sprtemp[frame as usize].lump[rotation] == -1 {
+                                crate::engine::i_error(&format!(
+                                    "R_InitSprites: Sprite {spritename} frame {} is missing rotations",
+                                    (b'A' + frame as u8) as char));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // allocate space for the frames present and copy sprtemp to it
+            sprites.push(SpriteDef {
+                numframes: maxframe,
+                spriteframes: sprtemp[..maxframe as usize].to_vec(),
+            });
+        }
+
+        self.rdata.numsprites = numsprites;
+        self.rdata.sprites = sprites;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::info::SPRNAMES;
+
+    #[test]
+    fn sprnames_matches_the_c_list() {
+        // info.c:32-45: 138 names, NULL-terminated in C.
+        assert_eq!(SPRNAMES.len(), 138);
+        assert_eq!(SPRNAMES[0], "TROO");
+        assert_eq!(SPRNAMES[137], "TLP2");
+    }
+
+    fn sentinel() -> [SpriteFrame; MAXFRAME] {
+        [SpriteFrame {
+            rotate: -1,
+            lump: [-1; 8],
+            flip: [0xFF; 8],
+        }; MAXFRAME]
+    }
+
+    #[test]
+    fn install_sprite_lump_rot0_fills_all_eight() {
+        let mut sprtemp = sentinel();
+        let mut maxframe = -1;
+        r_install_sprite_lump(&mut sprtemp, &mut maxframe, "PLAY", 100, 142, 0, 0, false);
+        assert_eq!(maxframe, 0);
+        assert_eq!(sprtemp[0].rotate, 0);
+        for r in 0..8 {
+            assert_eq!(sprtemp[0].lump[r], 42); // 142 - 100
+            assert_eq!(sprtemp[0].flip[r], 0);
+        }
+    }
+
+    #[test]
+    fn install_sprite_lump_rotation_maps_one_slot() {
+        let mut sprtemp = sentinel();
+        let mut maxframe = -1;
+        r_install_sprite_lump(&mut sprtemp, &mut maxframe, "PLAY", 100, 143, 3, 4, true);
+        assert_eq!(maxframe, 3);
+        assert_eq!(sprtemp[3].rotate, 1);
+        assert_eq!(sprtemp[3].lump[3], 43); // rotation 4 → slot 3
+        assert_eq!(sprtemp[3].flip[3], 1);
+        assert_eq!(sprtemp[3].lump[0], -1); // untouched slots keep the sentinel
+    }
+
+    #[test]
+    fn maxframe_tracks_the_highest_frame() {
+        let mut sprtemp = sentinel();
+        let mut maxframe = -1;
+        r_install_sprite_lump(&mut sprtemp, &mut maxframe, "PLAY", 100, 101, 5, 0, false);
+        r_install_sprite_lump(&mut sprtemp, &mut maxframe, "PLAY", 100, 102, 2, 0, false);
+        assert_eq!(maxframe, 5);
+    }
+}

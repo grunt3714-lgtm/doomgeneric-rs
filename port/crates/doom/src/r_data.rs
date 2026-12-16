@@ -97,6 +97,28 @@ pub struct Texture {
     pub patches: Vec<TexPatch>,
 }
 
+/// `spriteframe_t` (r_defs.h:395-403): one frame of a sprite — whether it
+/// has rotations, the eight lump slots (one per view angle, stored relative
+/// to `firstspritelump`, -1 = none) and their flip flags. C's `boolean` is
+/// `unsigned int` (doomtype.h:68), so the `memset(sprtemp,-1,...)` sentinel
+/// reads as -1 through C's `(int)` cast; the port's `rotate` is i32 with
+/// -1/0/1.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SpriteFrame {
+    pub rotate: i32,
+    pub lump: [i16; 8],
+    pub flip: [u8; 8],
+}
+
+/// `spritedef_t` (r_defs.h:414-417): one sprite's frames, built at startup
+/// by `R_InitSpriteDefs` (r_things.rs); `R_PrecacheLevel` is the only
+/// consumer so far.
+#[derive(Clone, Default, Debug)]
+pub struct SpriteDef {
+    pub numframes: i32,
+    pub spriteframes: Vec<SpriteFrame>,
+}
+
 /// `drawseg_s` (r_defs.h): a clipped wall span. The pointer fields
 /// (`curline`, the three clip lists) are set by the renderer (tasks 1906-1908);
 /// `None` = NULL.
@@ -222,6 +244,20 @@ pub struct RData {
     pub spriteoffset: Vec<i32>,
     pub spritetopoffset: Vec<i32>,
 
+    // ---- R_InitSpriteDefs / R_PrecacheLevel (task 1907) ----
+    /// `numsprites` (r_things.c:86; extern in r_state.h:69): the count of
+    /// `sprites[]`, set by `R_InitSpriteDefs` at startup.
+    pub numsprites: i32,
+    /// `sprites[]` (r_things.c:85): the per-sprite rotation matrices built
+    /// at startup; `R_PrecacheLevel` is the only consumer so far.
+    pub sprites: Vec<SpriteDef>,
+    /// `flatmemory` / `texturememory` / `spritememory` (r_data.c:796-798):
+    /// the byte totals `R_PrecacheLevel` accumulates per call. Not read by
+    /// the state hash; kept for fidelity (and the renderer lane).
+    pub flatmemory: i32,
+    pub texturememory: i32,
+    pub spritememory: i32,
+
     // ---- R_InitColormaps ----
     /// `colormaps`: the cached `COLORMAP` lump index (`None` = not loaded).
     pub colormaps: Option<usize>,
@@ -288,6 +324,11 @@ impl RData {
             spritewidth: Vec::new(),
             spriteoffset: Vec::new(),
             spritetopoffset: Vec::new(),
+            numsprites: 0,
+            sprites: Vec::new(),
+            flatmemory: 0,
+            texturememory: 0,
+            spritememory: 0,
             colormaps: None,
             drawsegs: vec![DrawSeg::default(); MAXDRAWSEGS],
             ds_p: None,
@@ -726,6 +767,111 @@ impl crate::engine::Engine {
     pub fn r_init(&mut self) {
         self.rdata.r_init_data(&mut self.wads);
         self.r_init_texture_mapping();
+    }
+
+    /// `R_PrecacheLevel` (r_data.c:800): preload all the graphics a level
+    /// uses — the sectors' flats, the sidedefs' and sky's textures, and the
+    /// live mobjs' sprites — tallying lump sizes into
+    /// [`RData::flatmemory`] / `texturememory` / `spritememory`. Called from
+    /// [`Engine::load_level`](Self::load_level) behind the `precache` flag
+    /// (p_setup.c:835).
+    ///
+    /// Nothing here is observable in the state hash: the caches are
+    /// read-through of the same file bytes, and the counters are not hashed.
+    /// Demo playback never reaches it — `demoplayback` early-returns
+    /// (r_data.c:811), and demo init loads the level with `precache=false`
+    /// (g_game.c:2208). Task 1907.
+    pub fn r_precache_level(&mut self) {
+        if self.demoplayback {
+            return;
+        }
+
+        // Precache flats. (r_data.c:813)
+        let lvl = self
+            .level
+            .as_ref()
+            .expect("R_PrecacheLevel: level present (called from load_level)");
+        let numsectors = lvl.sectors.len() as i32;
+        let numflats = self.rdata.numflats;
+        let mut flatpresent = vec![false; numflats as usize];
+        for i in 0..numsectors {
+            let sec = &lvl.sectors[i as usize];
+            // C indexes unchecked (`flatpresent[sectors[i].floorpic]`); a
+            // negative or out-of-range pic is malformed-map territory, where
+            // the port panics instead of corrupting memory.
+            flatpresent[sec.floorpic as usize] = true;
+            flatpresent[sec.ceilingpic as usize] = true;
+        }
+        let mut flatmemory = 0;
+        for i in 0..numflats {
+            if flatpresent[i as usize] {
+                let lump = (self.rdata.firstflat + i) as usize;
+                flatmemory += self.wads.lump_length(lump);
+                self.wads.cache_lump_num(lump, PU_CACHE);
+            }
+        }
+        self.rdata.flatmemory = flatmemory;
+
+        // Precache textures. (r_data.c:842)
+        let numsides = lvl.numsides();
+        let numtextures = self.rdata.numtextures;
+        let mut texturepresent = vec![false; numtextures as usize];
+        for i in 0..numsides {
+            let side = &lvl.sides[i as usize];
+            texturepresent[side.toptexture_num as usize] = true;
+            texturepresent[side.midtexture_num as usize] = true;
+            texturepresent[side.bottomtexture_num as usize] = true;
+        }
+        // Sky texture is always present. (r_data.c:852's note: F_SKY1 is the
+        // flat name; the sky texture is a wall texture with an
+        // episode-dependent name.) The port resolves `skytexture` in
+        // G_InitNew before the level loads, clamped to >= 0 (game.rs).
+        texturepresent[self.skytexture as usize] = true;
+        let mut texturememory = 0;
+        for i in 0..numtextures {
+            if !texturepresent[i as usize] {
+                continue;
+            }
+            let tex = &self.rdata.textures[i as usize];
+            for j in 0..tex.patchcount as usize {
+                // C caches `texture->patches[j].patch` — the patch's own
+                // lump number, as stored by R_InitTextures (r_data.c:640).
+                let lump = tex.patches[j].patch as usize;
+                texturememory += self.wads.lump_length(lump);
+                self.wads.cache_lump_num(lump, PU_CACHE);
+            }
+        }
+        self.rdata.texturememory = texturememory;
+
+        // Precache sprites. (r_data.c:877)
+        let numsprites = self.rdata.numsprites;
+        let mut spritepresent = vec![false; numsprites as usize];
+        for t in self.thinkers.iter() {
+            if t.is_mobj {
+                // C: `th->function.acp1 == P_MobjThinker` → the mobj's
+                // current-state sprite (set by P_SetMobjState / P_SpawnMobj).
+                spritepresent[t.sprite as usize] = true;
+            }
+        }
+        let mut spritememory = 0;
+        for i in 0..numsprites {
+            if !spritepresent[i as usize] {
+                continue;
+            }
+            let def = &self.rdata.sprites[i as usize];
+            for j in 0..def.numframes as usize {
+                let sf = &def.spriteframes[j];
+                for k in 0..8 {
+                    // C adds `firstspritelump` unconditionally: an unfilled
+                    // rotation slot (-1) lands on the S_START marker lump.
+                    // Mirrored as-is (r_data.c:900).
+                    let lump = (self.rdata.firstspritelump + sf.lump[k] as i32) as usize;
+                    spritememory += self.wads.lump_length(lump);
+                    self.wads.cache_lump_num(lump, PU_CACHE);
+                }
+            }
+        }
+        self.rdata.spritememory = spritememory;
     }
 }
 

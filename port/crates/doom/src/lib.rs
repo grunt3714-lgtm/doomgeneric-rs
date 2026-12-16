@@ -38,6 +38,7 @@ pub mod p_spec;
 pub mod p_sight;
 pub mod r_data;
 pub mod r_main;
+pub mod r_things;
 pub mod tables;
 pub mod tables_math;
 pub mod w_wad;
