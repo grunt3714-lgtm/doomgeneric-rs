@@ -248,9 +248,13 @@ pub struct Thinker {
     pub state: i32,
     /// `mo->sprite` (p_mobj.h): the current state's sprite number — set by
     /// `P_SetMobjState` (p_mobj.c:66) and `P_SpawnMobj` (p_mobj.c:539).
-    /// `R_PrecacheLevel` (r_data.c:889) reads it. `mo->frame` stays unported
-    /// (no consumer yet; the renderer lane lands it).
+    /// `R_PrecacheLevel` (r_data.c:889) reads it.
     pub sprite: i32,
+    /// `mo->frame` (p_mobj.h): the current state's frame — set by
+    /// `P_SetMobjState` (p_mobj.c:67) and `P_SpawnMobj` (p_mobj.c:540)
+    /// next to `sprite`. `R_ProjectSprite` selects the sprite lump with
+    /// `frame & FF_FRAMEMASK` (r_things.c:509).
+    pub frame: i32,
     pub flags: i32,
     pub movedir: i32,
     pub movecount: i32,

@@ -75,6 +75,8 @@ impl Engine {
             self.thinkers[mobj as usize].tics = self.state_tics[state as usize];
             // C sets `mobj->sprite = st->sprite` here (p_mobj.c:66).
             self.thinkers[mobj as usize].sprite = st.sprite as i32;
+            // C sets `mobj->frame = st->frame` here too (p_mobj.c:67).
+            self.thinkers[mobj as usize].frame = st.frame;
             let action = st.action;
             if action != Action::NULL {
                 self.p_do_action(mobj, action);
@@ -118,6 +120,8 @@ impl Engine {
         // state/tics — not via P_SetMobjState (the action routine can't run
         // yet).
         t.sprite = st.sprite as i32;
+        // C sets `mobj->frame = st->frame` here too (p_mobj.c:540).
+        t.frame = st.frame;
         let idx = self.thinkers.len() as u32;
         self.thinkers.push(t);
         self.p_set_thing_position(idx);

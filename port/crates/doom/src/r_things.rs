@@ -12,9 +12,12 @@
 //! startup caller, no reentrancy.
 
 use crate::engine::Engine;
-use crate::m_fixed::fixed_mul;
+use crate::info::{FF_FRAMEMASK, FF_FULLBRIGHT, MF_SHADOW};
+use crate::m_fixed::{fixed_div, fixed_mul};
 use crate::p_setup::{Level, FRACBITS, FRACUNIT};
 use crate::r_bsp::{SprClip, SIL_BOTTOM, SIL_TOP};
+use crate::r_plane::{LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT, MAXLIGHTSCALE};
+use crate::tables_math::ANG45;
 use crate::r_data::{SpriteDef, SpriteFrame};
 
 /// `R_InstallSpriteLump` rejects `frame >= 29` (r_things.c:109); C's
@@ -358,6 +361,220 @@ pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32)
         r_draw_masked_column(e, lump, col_ofs);
         dc_x += 1;
         frac = frac.wrapping_add(xiscale);
+    }
+}
+
+/// `MINZ` (r_things.c:40): things closer than this to the view plane are
+/// not projected.
+const MINZ: i32 = FRACUNIT * 4;
+
+impl Engine {
+    /// `R_NewVisSprite` (r_things.c:320-330): queue the next vissprite slot.
+    ///
+    /// C returns `&overflowsprite` — one shared slot — when the queue is
+    /// full; the port returns `None` and the caller skips the sprite
+    /// (128 sprites per frame is never reached on the gate's frames).
+    fn r_new_vis_sprite(&mut self) -> Option<usize> {
+        let count = self.rdata.vissprite_p.unwrap_or(0);
+        if count >= crate::r_data::MAXVISSPRITES {
+            return None;
+        }
+        self.rdata.vissprite_p = Some(count + 1);
+        Some(count)
+    }
+
+    /// `R_AddSprites` (r_things.c:605-633): during BSP traversal, project
+    /// every thing in a sector once per frame (the `validcount` dedup —
+    /// a sector can appear in several subsectors).
+    pub fn r_add_sprites(&mut self, lvl: &mut Level, sec_idx: usize) {
+        // C: sec->validcount == validcount → already done this frame.
+        let validcount = self.validcount;
+        if lvl.sectors[sec_idx].validcount == validcount {
+            return;
+        }
+        lvl.sectors[sec_idx].validcount = validcount;
+
+        // spritelights row (r_things.c:620-627) — same light-table
+        // selection as r_render_masked_seg_range's walllights block.
+        let lightnum =
+            (lvl.sectors[sec_idx].lightlevel as i32 >> LIGHTSEGSHIFT) + self.extralight;
+        self.spritelights = if lightnum < 0 {
+            self.scalelight[0].clone()
+        } else if lightnum >= LIGHTLEVELS {
+            self.scalelight[(LIGHTLEVELS - 1) as usize].clone()
+        } else {
+            self.scalelight[lightnum as usize].clone()
+        };
+
+        // for (thing = sec->thinglist; thing; thing = thing->snext)
+        // R_ProjectSprite (thing); — the sector list is
+        // `Engine::sector_thinglist` + the `snext` chain through
+        // `thinkers` (game.rs). Field values are copied out so the walk
+        // does not hold a borrow of `self.thinkers` across the projection's
+        // mutable queue writes.
+        let mut t = self
+            .sector_thinglist
+            .get(sec_idx)
+            .copied()
+            .unwrap_or(-1);
+        while t >= 0 {
+            let (x, y, z, angle, sprite, frame, flags, snext) = {
+                let mo = &self.thinkers[t as usize];
+                (
+                    mo.x,
+                    mo.y,
+                    mo.z,
+                    mo.angle,
+                    mo.sprite,
+                    mo.frame,
+                    mo.flags,
+                    mo.snext,
+                )
+            };
+            self.r_project_sprite(x, y, z, angle, sprite, frame, flags);
+            t = snext.map(|s| s as i32).unwrap_or(-1);
+        }
+    }
+
+    /// `R_ProjectSprite` (r_things.c:444-599): transform one thing into
+    /// view space, pick its sprite lump, and queue a [`Vissprite`] if it
+    /// might be visible.
+    ///
+    /// C's `I_Error` bounds checks are off in the reference build
+    /// (`RANGECHECK` undefined); the port keeps rendering by skipping a
+    /// thing whose sprite/frame index is out of range instead of faulting.
+    fn r_project_sprite(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        angle: i32,
+        sprite: i32,
+        frame: i32,
+        flags: i32,
+    ) {
+        // Transform the origin point (r_things.c:474-491).
+        let tr_x = x.wrapping_sub(self.viewx);
+        let tr_y = y.wrapping_sub(self.viewy);
+
+        let gxt = fixed_mul(tr_x, self.viewcos);
+        let gyt = fixed_mul(tr_y, self.viewsin).wrapping_neg();
+        let tz = gxt.wrapping_sub(gyt);
+
+        // Thing is behind view plane?
+        if tz < MINZ {
+            return;
+        }
+
+        let xscale = fixed_div(self.projection, tz);
+
+        let gxt2 = fixed_mul(tr_x, self.viewsin).wrapping_neg();
+        let gyt2 = fixed_mul(tr_y, self.viewcos);
+        let mut tx = gyt2.wrapping_add(gxt2).wrapping_neg();
+
+        // Too far off the side?
+        if tx.abs() > tz.wrapping_shl(2) {
+            return;
+        }
+
+        // Decide which patch to use for the sprite relative to the player
+        // (r_things.c:495-527).
+        let Some(sprdef) = self.rdata.sprites.get(sprite as usize) else {
+            return;
+        };
+        let sprframe = match sprdef
+            .spriteframes
+            .get((frame & FF_FRAMEMASK) as usize)
+        {
+            Some(f) => *f,
+            None => return,
+        };
+        let (lump, flip) = if sprframe.rotate != 0 {
+            // Choose a different rotation based on player view.
+            let ang = self.r_point_to_angle(x, y);
+            let rot = ((ang
+                .wrapping_sub(angle as u32)
+                .wrapping_add((ANG45 / 2).wrapping_mul(9)))
+                >> 29) as usize
+                & 7;
+            (sprframe.lump[rot] as i32, sprframe.flip[rot] != 0)
+        } else {
+            // Use a single rotation for all views.
+            (sprframe.lump[0] as i32, sprframe.flip[0] != 0)
+        };
+        let lump = lump as usize;
+
+        // Calculate edges of the shape (r_things.c:530-540).
+        tx = tx.wrapping_sub(*self.rdata.spriteoffset.get(lump).unwrap_or(&0));
+        let x1 = (self
+            .centerxfrac
+            .wrapping_add(fixed_mul(tx, xscale)))
+            >> FRACBITS;
+
+        // Off the right side?
+        if x1 > self.viewwidth {
+            return;
+        }
+
+        tx = tx.wrapping_add(*self.rdata.spritewidth.get(lump).unwrap_or(&0));
+        let x2 =
+            ((self.centerxfrac.wrapping_add(fixed_mul(tx, xscale))) >> FRACBITS) - 1;
+
+        // Off the left side?
+        if x2 < 0 {
+            return;
+        }
+
+        // Store information in a vissprite (r_things.c:542-568).
+        let Some(vis_idx) = self.r_new_vis_sprite() else {
+            return;
+        };
+        let vx1 = if x1 < 0 { 0 } else { x1 };
+        let vx2 = if x2 >= self.viewwidth { self.viewwidth - 1 } else { x2 };
+        let iscale = fixed_div(FRACUNIT, xscale);
+        let (mut startfrac, xiscale) = if flip {
+            (*self.rdata.spritewidth.get(lump).unwrap_or(&0) - 1, -iscale)
+        } else {
+            (0, iscale)
+        };
+        if vx1 > x1 {
+            startfrac = startfrac.wrapping_add(xiscale.wrapping_mul(vx1 - x1));
+        }
+
+        // Get light level (r_things.c:571-598) — the port keeps C's choice
+        // in the `ds_colormap` offset space (see `Vissprite::colormap`).
+        let colormap = if flags & MF_SHADOW != 0 {
+            // Shadow draw: C's NULL.
+            None
+        } else if let Some(fc) = self.fixedcolormap {
+            // Fixed map.
+            Some(fc)
+        } else if frame & FF_FULLBRIGHT != 0 {
+            // Full bright: the `colormaps` base (offset 0).
+            Some(0)
+        } else {
+            // Diminished light.
+            let mut index = (xscale >> (LIGHTSCALESHIFT - self.detailshift)) as usize;
+            if index >= MAXLIGHTSCALE as usize {
+                index = (MAXLIGHTSCALE - 1) as usize;
+            }
+            Some(*self.spritelights.get(index).unwrap_or(&0))
+        };
+
+        let vis = &mut self.rdata.vissprites[vis_idx];
+        vis.mobjflags = flags;
+        vis.scale = xscale.wrapping_shl(self.detailshift as u32);
+        vis.gx = x;
+        vis.gy = y;
+        vis.gz = z;
+        vis.gzt = z.wrapping_add(*self.rdata.spritetopoffset.get(lump).unwrap_or(&0));
+        vis.texturemid = vis.gzt.wrapping_sub(self.viewz);
+        vis.x1 = vx1;
+        vis.x2 = vx2;
+        vis.startfrac = startfrac;
+        vis.xiscale = xiscale;
+        vis.patch = lump as i32;
+        vis.colormap = colormap;
     }
 }
 

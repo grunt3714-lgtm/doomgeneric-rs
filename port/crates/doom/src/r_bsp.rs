@@ -475,7 +475,11 @@ impl Engine {
         } else {
             None
         };
-        // TODO(M4): R_AddSprites(frontsector) (r_bsp.c:523) — r_things.c.
+        // R_AddSprites(frontsector) (r_bsp.c:528) — projects the sector's
+        // things into the vissprite queue during BSP traversal.
+        if let Some(sec) = sector {
+            self.r_add_sprites(lvl, sec);
+        }
 
         let mut line = firstline as usize;
         let mut count = numlines as i32;

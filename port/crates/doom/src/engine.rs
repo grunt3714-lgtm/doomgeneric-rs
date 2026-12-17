@@ -568,6 +568,11 @@ pub struct Engine {
     /// `scalelight[LIGHTLEVELS][MAXLIGHTSCALE]` (r_main.c:100), built by
     /// `R_ExecuteSetViewSize`; same offset representation as `zlight`.
     pub scalelight: Vec<Vec<i32>>,
+    /// `spritelights` (r_things.c:33): the light-table row `R_AddSprites`
+    /// picks per sector (a `scalelight` row — same offset representation);
+    /// `R_ProjectSprite` indexes it by `xscale >> (LIGHTSCALESHIFT -
+    /// detailshift)`. Empty until the first `R_AddSprites` of a frame.
+    pub spritelights: Vec<i32>,
     /// `pspritescale` / `pspriteiscale` (r_main.c:718-719).
     pub pspritescale: i32,
     pub pspriteiscale: i32,
@@ -877,6 +882,7 @@ impl Engine {
             level: None,
             blocklinks: Vec::new(),
             sector_thinglist: Vec::new(),
+            spritelights: Vec::new(),
             validcount: 1,
             onground: false,
             // vanilla's static `intercept_t intercepts[MAXINTERCEPTS]` is always

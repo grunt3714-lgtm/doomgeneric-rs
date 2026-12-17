@@ -155,7 +155,13 @@ pub struct Vissprite {
     pub xiscale: i32,
     pub texturemid: i32,
     pub patch: i32,
-    pub colormap: Option<usize>,
+    /// C's `vis->colormap` (a `lighttable_t*`): the port keeps it in the
+    /// same offset space as `Engine::ds_colormap` — `None` = C's NULL
+    /// (shadow → fuzzcolfunc), `Some(off)` = the light-table offset
+    /// (`fixedcolormap`, the `colormaps` base 0 for FF_FULLBRIGHT, or a
+    /// `spritelights[index]` row entry). Consumed by the colfunc selection
+    /// in M5; `R_DrawVisSprite` currently keeps the base colfunc.
+    pub colormap: Option<i32>,
     pub mobjflags: i32,
 }
 
