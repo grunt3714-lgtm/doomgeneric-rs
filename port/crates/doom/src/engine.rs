@@ -312,6 +312,12 @@ pub struct Engine {
     pub advancedemo: bool,
     /// f_wipe.c's `wipegamestate` (init GS_DEMOSCREEN).
     pub wipegamestate: i32,
+    /// f_wipe.c's `wipe_scr_start` / `wipe_scr_end` (I_ReadScreen copies of
+    /// the outgoing and incoming screens, SCREENWIDTH*SCREENHEIGHT indices).
+    /// Empty until the first wipe; the melt's pixel shuffling reads them.
+    /// Rendering-only: not part of the state hash.
+    pub wipe_scr_start: Vec<u8>,
+    pub wipe_scr_end: Vec<u8>,
     /// `bfgedition` (false).
     pub bfgedition: bool,
     /// am_map.c's `automapactive` (false) — read by the state hash.
@@ -849,6 +855,8 @@ impl Engine {
             demosequence: 0,
             advancedemo: false,
             wipegamestate: GS_DEMOSCREEN,
+            wipe_scr_start: Vec::new(),
+            wipe_scr_end: Vec::new(),
             bfgedition: false,
             automapactive: false,
             am_stopped: false,
@@ -1762,6 +1770,10 @@ impl Engine {
         // wipe ever starts and the drawer runs directly.
         let wipe = self.gamestate != self.wipegamestate;
         if wipe {
+            // f_wipe.c:231 wipe_StartScreen (called from d_main.c:202):
+            // snapshot the outgoing screen before the drawer paints the
+            // incoming one over it.
+            self.wipe_scr_start = self.video.screen.clone();
             // WI_StartWipe + the melt: the animation is d_wipe_melt below —
             // it burns harness clock (I_Sleep) and M_Random, both visible to
             // the state hash. The normal finish_update gate is skipped while
@@ -1831,10 +1843,10 @@ impl Engine {
             return;
         }
 
-        // wipe update (d_main.c:301): melt the outgoing screen out. The loop
-        // burns harness clock through I_Sleep and consumes M_Random in
-        // wipe_initMelt — both are visible to the state hash. The pixel
-        // shuffling and wipe_StartScreen/wipe_EndScreen are rendering-only.
+        // wipe update (d_main.c:301-327): melt the outgoing screen out. The
+        // loop burns harness clock through I_Sleep and consumes M_Random in
+        // wipe_initMelt — both are visible to the state hash — and the
+        // pixel shuffling (f_wipe.c) moves indices inside the screen buffer.
         self.d_wipe_melt();
     }
 
@@ -1843,12 +1855,20 @@ impl Engine {
     /// `wipe_initMelt` draws its column schedule from `M_Random` (320 draws
     /// for the 320-wide screen) and the loop sleeps through `I_Sleep` until
     /// the melt finishes, so both `rndindex` and the harness clock move here.
-    /// The pixel shuffling is skipped: the state hash only sees the column
-    /// schedule's effect on `done` (how many iterations run) plus those two
-    /// side effects.
+    /// The pixel shuffling (f_wipe.c:133-207) now runs too, on the 320x200
+    /// index buffer: C reinterprets the screen as 160 `short` columns — the
+    /// byte pair `2i,2i+1` of every row — and the copies below move those
+    /// pairs. C's column-major xform of start/end is a layout trick for the
+    /// same access pattern; indexing row-major with stride SCREENWIDTH is
+    /// content-identical.
     fn d_wipe_melt(&mut self) {
         const SCREENWIDTH: i32 = 320;
         const SCREENHEIGHT: i32 = 200;
+        // f_wipe.c:243 wipe_EndScreen (d_main.c:309): the drawer has just
+        // painted the incoming screen; snapshot it, then restore the outgoing
+        // one (V_DrawBlock of the full screen is a copy).
+        self.wipe_scr_end = self.video.screen.clone();
+        self.video.screen.copy_from_slice(&self.wipe_scr_start);
         // y = Z_Malloc(width*sizeof(int)) in wipe_initMelt; width = SCREENWIDTH.
         let mut y = [0i32; SCREENWIDTH as usize];
         let mut go = false;
@@ -1879,23 +1899,56 @@ impl Engine {
                         y[i] = -15;
                     }
                 }
+                // wipe_initMelt's `memcpy(wipe_scr, wipe_scr_start, ...)`:
+                // the live buffer starts as the start screen. EndScreen
+                // already restored it; C memcpys again, so we do.
+                self.video.screen.copy_from_slice(&self.wipe_scr_start);
             }
             // wipe_doMelt: advance the columns, report whether the melt done.
             let mut done = true;
             let mut ticks = tics;
             while ticks > 0 {
                 ticks -= 1;
-                for i in 0..(SCREENWIDTH / 2) as usize {
-                    if y[i] < 0 {
-                        y[i] += 1;
-                        done = false;
-                    } else if y[i] < SCREENHEIGHT {
-                        let mut dy = if y[i] < 16 { y[i] + 1 } else { 8 };
-                        if y[i] + dy >= SCREENHEIGHT {
-                            dy = SCREENHEIGHT - y[i];
+                // The pixel shuffling borrows the screen and the two snapshot
+                // buffers at once — disjoint fields, so the borrow checker
+                // allows it.
+                {
+                    let screen = &mut self.video.screen[..];
+                    let end = &self.wipe_scr_end[..];
+                    let start = &self.wipe_scr_start[..];
+                    for i in 0..(SCREENWIDTH / 2) as usize {
+                        if y[i] < 0 {
+                            y[i] += 1;
+                            done = false;
+                        } else if y[i] < SCREENHEIGHT {
+                            let mut dy = if y[i] < 16 { y[i] + 1 } else { 8 };
+                            if y[i] + dy >= SCREENHEIGHT {
+                                dy = SCREENHEIGHT - y[i];
+                            }
+                            // Copy 1 (f_wipe.c:186-193): the end screen's
+                            // rows y0..y0+dy-1 land at the SAME rows of the
+                            // live screen — C's column-major source and
+                            // row-major dest meet at identical indices.
+                            let y0 = y[i];
+                            for j in 0..dy {
+                                let at = ((y0 + j) * SCREENWIDTH) as usize;
+                                let c = 2 * i;
+                                screen[at + c] = end[at + c];
+                                screen[at + c + 1] = end[at + c + 1];
+                            }
+                            y[i] += dy;
+                            // Copy 2 (f_wipe.c:194-201): the start screen's
+                            // top fills the rows below.
+                            let y1 = y[i];
+                            for j in 0..(SCREENHEIGHT - y1) {
+                                let d_at = ((y1 + j) * SCREENWIDTH) as usize;
+                                let s_at = (j * SCREENWIDTH) as usize;
+                                let c = 2 * i;
+                                screen[d_at + c] = start[s_at + c];
+                                screen[d_at + c + 1] = start[s_at + c + 1];
+                            }
+                            done = false;
                         }
-                        y[i] += dy;
-                        done = false;
                     }
                 }
             }
