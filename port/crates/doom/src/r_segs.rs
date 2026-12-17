@@ -6,27 +6,23 @@
 //! the view-plane mark corrections. M2 added the plane hooks: the two
 //! `R_CheckPlane` calls (r_segs.c:705-709), the masked-texture allocation
 //! (`lastopening`/`maskedtexturecol`, r_segs.c:603-610) and the sprite-clip
-//! table copies into `openings` (r_segs.c:714-729). Still deferred, with
-//! TODOs at the point of use:
+//! table copies into `openings` (r_segs.c:714-729).
 //!
-//! - the per-column stepping values (`worldtop >>= 4`, `topstep`/`topfrac`/
-//!   `bottomstep`/`bottomfrac`, `pixhigh`/`pixlow`, r_segs.c:676-700) —
-//!   consumed only by `R_RenderSegLoop` (M3);
-//! - `R_RenderSegLoop` itself (r_segs.c:711) — M3's column drawing; it is
-//!   what marks the visplane top/bottom bytes, so until it lands no plane
-//!   ever has a marked column and `R_DrawPlanes` emits nothing.
-//!
-//! The lighting block (`lightnum`/`walllights`, r_segs.c:634-651) is M3 —
-//! it only picks a light table for the column drawer.
+//! M3 (task 1908) completes the file: the light-table block (`lightnum`/
+//! `walllights`, r_segs.c:634-651), the per-column stepping values
+//! (r_segs.c:676-700) and [`Engine::r_render_seg_loop`] itself
+//! (r_segs.c:199-368) — which marks the visplane top/bottom bytes and
+//! calls the column drawers, so `R_DrawPlanes` now emits.
 
 use crate::engine::Engine;
-use crate::m_fixed::fixed_mul;
+use crate::m_fixed::{fixed_mul, FRACBITS};
 use crate::p_setup::Level;
 use crate::r_bsp::{
     SprClip, MAXDRAWSEGS, ML_DONTPEGBOTTOM, ML_DONTPEGTOP, ML_MAPPED, SIL_BOTH, SIL_BOTTOM,
     SIL_TOP,
 };
-use crate::tables_math::{finesine, ANG90, ANG180};
+use crate::r_plane::{LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT, MAXLIGHTSCALE};
+use crate::tables_math::{finesine, ANG90, ANG180, ANGLETOFINESHIFT};
 
 impl Engine {
     /// `R_StoreWallRange` (r_segs.c:371-743), M1 slice — see the module
@@ -292,10 +288,34 @@ impl Engine {
                 .wrapping_add(self.viewangle as u32)
                 .wrapping_sub(self.rw_normalangle);
 
-            // TODO(M3): the light-table block (r_segs.c:634-651) —
-            //   lightnum from frontsector->lightlevel >> LIGHTSEGSHIFT +
-            //   extralight, walllights = scalelight[...]. Needs the light
-            //   tables built by R_ExecuteSetViewSize.
+            // C r_segs.c:634-651: pick the column drawer's light table —
+            // skipped when fixedcolormap (R_SetupFrame already pointed
+            // walllights at the fixed row). The port holds a COPY of the
+            // chosen row (C holds a lighttable_t*).
+            if self.fixedcolormap.is_none() {
+                let (v1x, v1y, v2x, v2y) = {
+                    let l = &lvl.lines[ld_idx];
+                    let pv1 = &lvl.vertexes[l.v1 as usize];
+                    let pv2 = &lvl.vertexes[l.v2 as usize];
+                    (pv1.x, pv1.y, pv2.x, pv2.y)
+                };
+                // C: frontsector->lightlevel is int; the port stores it
+                // i16 — sign-extend before the shift so the arithmetic
+                // is i32 like the C's.
+                let mut lightnum = (fs_light as i32 >> LIGHTSEGSHIFT) + self.extralight;
+                if v1y == v2y {
+                    lightnum -= 1;
+                } else if v1x == v2x {
+                    lightnum += 1;
+                }
+                self.walllights = if lightnum < 0 {
+                    self.scalelight[0].clone()
+                } else if lightnum >= LIGHTLEVELS {
+                    self.scalelight[(LIGHTLEVELS - 1) as usize].clone()
+                } else {
+                    self.scalelight[lightnum as usize].clone()
+                };
+            }
         }
 
         // If a floor/ceiling plane is on the wrong side of the view plane,
@@ -310,9 +330,32 @@ impl Engine {
             self.markceiling = false;
         }
 
-        // TODO(M3): the stepping values (r_segs.c:676-700: worldtop/
-        //   worldbottom >>= 4, topstep/topfrac/bottomstep/bottomfrac,
-        //   pixhigh/pixlow) — consumed by R_RenderSegLoop only.
+        // C r_segs.c:676-700: the per-column stepping values for
+        // R_RenderSegLoop. worldtop/worldbottom are >>4 here (the loop
+        // works in 1/16-unit rows); pixhigh/pixlow exist only for a
+        // two-sided wall with a texture tier — the C leaves them
+        // uninitialized otherwise, but the loop reads them only when the
+        // matching tier texture is set (the same condition), so the
+        // port's zero init is unobservable.
+        let mut worldtop = self.worldtop >> 4;
+        let mut worldbottom = self.worldbottom >> 4;
+        self.topstep = fixed_mul(self.rw_scalestep, worldtop).wrapping_neg();
+        self.topfrac = (self.centeryfrac >> 4).wrapping_sub(fixed_mul(worldtop, self.rw_scale));
+        self.bottomstep = fixed_mul(self.rw_scalestep, worldbottom).wrapping_neg();
+        self.bottomfrac =
+            (self.centeryfrac >> 4).wrapping_sub(fixed_mul(worldbottom, self.rw_scale));
+        if self.backsector.is_some() {
+            let worldhigh = self.worldhigh >> 4;
+            let worldlow = self.worldlow >> 4;
+            if worldhigh < worldtop {
+                self.pixhigh = (self.centeryfrac >> 4).wrapping_sub(fixed_mul(worldhigh, self.rw_scale));
+                self.pixhighstep = fixed_mul(self.rw_scalestep, worldhigh).wrapping_neg();
+            }
+            if worldlow > worldbottom {
+                self.pixlow = (self.centeryfrac >> 4).wrapping_sub(fixed_mul(worldlow, self.rw_scale));
+                self.pixlowstep = fixed_mul(self.rw_scalestep, worldlow).wrapping_neg();
+            }
+        }
 
         // Render it (r_segs.c:704-709): split this seg's column range off
         // the current visplanes. markceiling/markfloor true here implies
@@ -330,7 +373,8 @@ impl Engine {
             self.floorplane = Some(self.r_check_plane(pl, self.rw_x, self.rw_stopx - 1));
         }
 
-        // TODO(M3): R_RenderSegLoop() (r_segs.c:711).
+        // Render the columns (r_segs.c:711).
+        self.r_render_seg_loop(lvl);
 
         // Save sprite clipping info (r_segs.c:714-729): copy the per-
         // column clip values into `openings` so sprites behind this seg
@@ -371,4 +415,219 @@ impl Engine {
 
         self.ds_p += 1;
     }
+
+    /// C: `dc_source = R_GetColumn(tex, column); colfunc();` — the port
+    /// resolves the column into `dc_column` (C keeps the `byte*`) and
+    /// calls the drawer variant by detailshift (r_main.c:698-711 assigns
+    /// the pointer set; the port resolves it at the call site).
+    pub(crate) fn colfunc_get_column(&mut self, tex: i32, column: i32) {
+        let col = self.rdata.r_get_column(tex, column, &mut self.wads);
+        let bytes: &[u8] = match col {
+            crate::r_data::ColumnRef::Lump(b) => b,
+            crate::r_data::ColumnRef::Composite(b) => b,
+        };
+        self.dc_column.clear();
+        self.dc_column.extend_from_slice(bytes);
+        if self.detailshift == 0 {
+            self.r_draw_column();
+        } else {
+            self.r_draw_column_low();
+        }
+    }
+
+    /// `R_RenderSegLoop` (r_segs.c:199-368) — doomgeneric's version,
+    /// NOT vanilla's: the plane marking comes first, the wall tiers
+    /// update the clips as they draw, there is no `goto texturestart`
+    /// (single-sided is `if (midtexture)`), and the stepping values
+    /// advance at the body end.
+    ///
+    /// `HEIGHTBITS`/`HEIGHTUNIT` (r_segs.c:196-197): 12 / 4096.
+    pub fn r_render_seg_loop(&mut self, _lvl: &Level) {
+        // C locals: yl, yh, mid, texturecolumn, top, bottom, index, angle.
+        while self.rw_x < self.rw_stopx {
+            let rw_x = self.rw_x;
+            let ceilingclip_x = self.ceilingclip[rw_x as usize] as i32;
+            let floorclip_x = self.floorclip[rw_x as usize] as i32;
+
+            // mark floor / ceiling areas
+            // C: yl = (topfrac+HEIGHTUNIT-1)>>HEIGHTBITS;
+            let mut yl = (self.topfrac.wrapping_add(HEIGHTUNIT - 1)) >> HEIGHTBITS;
+            // no space above wall?
+            if yl < ceilingclip_x + 1 {
+                yl = ceilingclip_x + 1;
+            }
+
+            if self.markceiling {
+                let top = ceilingclip_x + 1;
+                let mut bottom = yl - 1;
+                if bottom >= floorclip_x {
+                    bottom = floorclip_x - 1;
+                }
+                if top <= bottom {
+                    let pl = self.ceilingplane.expect("markceiling without ceilingplane");
+                    // C: ceilingplane->top[rw_x] = top; — int->byte
+                    // truncation; marked values are 0..=viewheight-1.
+                    self.visplanes[pl].set_top(rw_x, top as u8);
+                    self.visplanes[pl].set_bottom(rw_x, bottom as u8);
+                }
+            }
+
+            // C: yh = bottomfrac>>HEIGHTBITS;
+            let mut yh = self.bottomfrac >> HEIGHTBITS;
+            if yh >= floorclip_x {
+                yh = floorclip_x - 1;
+            }
+
+            if self.markfloor {
+                let mut top = yh + 1;
+                let bottom = floorclip_x - 1;
+                // doomgeneric: the clip clamp adjusts the LOCAL top —
+                // there is no `floorclip[rw_x] = bottom` write (vanilla
+                // has one; doomgeneric dropped it).
+                if top <= ceilingclip_x {
+                    top = ceilingclip_x + 1;
+                }
+                if top <= bottom {
+                    let pl = self.floorplane.expect("markfloor without floorplane");
+                    self.visplanes[pl].set_top(rw_x, top as u8);
+                    self.visplanes[pl].set_bottom(rw_x, bottom as u8);
+                }
+            }
+
+            // texturecolumn and lighting are independent of wall tiers
+            let mut texturecolumn = 0i32;
+            if self.segtextured {
+                // C: angle = (rw_centerangle + xtoviewangle[rw_x])
+                //        >>ANGLETOFINESHIFT;  (u32, logical shift)
+                let angle = self
+                    .rw_centerangle
+                    .wrapping_add(self.xtoviewangle[rw_x as usize] as u32)
+                    >> ANGLETOFINESHIFT;
+                // C: texturecolumn = rw_offset-FixedMul(finetangent[angle],
+                //    rw_distance); texturecolumn >>= FRACBITS;
+                //
+                // finetangent has FINEANGLES/2 = 4096 entries (tables.h)
+                // but angle spans 0..8191 at shift 19 — the C reads past
+                // the table for angle >= 4096. Tangent is pi-periodic, so
+                // the wrapped index is the mathematically identical
+                // value; the C's OOB bytes are adjacent rodata, and the
+                // gate is the witness for whether a visible column ever
+                // samples them.
+                let tang = crate::tables::FINETANGENT[(angle as usize) & (FINETANGENT_LEN - 1)];
+                texturecolumn = self
+                    .rw_offset
+                    .wrapping_sub(fixed_mul(tang, self.rw_distance));
+                texturecolumn >>= FRACBITS;
+                // calculate lighting
+                // C: index = rw_scale>>LIGHTSCALESHIFT; — fixed_t >>,
+                // then the unsigned clamp (a negative rw_scale wraps to a
+                // huge index and clamps to the last entry).
+                let mut index = (self.rw_scale >> LIGHTSCALESHIFT) as u32;
+                if index >= MAXLIGHTSCALE as u32 {
+                    index = MAXLIGHTSCALE as u32 - 1;
+                }
+                // C: dc_colormap = walllights[index];
+                self.ds_colormap = self
+                    .walllights
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or(0);
+                self.ds_x = rw_x;
+                // C: dc_iscale = 0xffffffffu / (unsigned)rw_scale;
+                self.ds_iscale = (0xFFFF_FFFFu32 / (self.rw_scale as u32)) as i32;
+            }
+            // C's else sets texturecolumn = 0 "purely to shut up the
+            // compiler" — the port initialises it to 0.
+
+            // draw the wall tiers
+            if self.midtexture != 0 {
+                // single sided line
+                self.ds_yl = yl;
+                self.ds_yh = yh;
+                self.ds_texturemid = self.rw_midtexturemid;
+                self.colfunc_get_column(self.midtexture, texturecolumn);
+                self.ceilingclip[rw_x as usize] = self.viewheight as i16;
+                self.floorclip[rw_x as usize] = -1;
+            } else {
+                // two sided line
+                if self.toptexture != 0 {
+                    // top wall
+                    // C: mid = pixhigh>>HEIGHTBITS; pixhigh += pixhighstep;
+                    let mut mid = self.pixhigh >> HEIGHTBITS;
+                    self.pixhigh = self.pixhigh.wrapping_add(self.pixhighstep);
+                    if mid >= floorclip_x {
+                        mid = floorclip_x - 1;
+                    }
+                    if mid >= yl {
+                        self.ds_yl = yl;
+                        self.ds_yh = mid;
+                        self.ds_texturemid = self.rw_toptexturemid;
+                        self.colfunc_get_column(self.toptexture, texturecolumn);
+                        self.ceilingclip[rw_x as usize] = mid as i16;
+                    } else {
+                        self.ceilingclip[rw_x as usize] = (yl - 1) as i16;
+                    }
+                } else {
+                    // no top wall
+                    if self.markceiling {
+                        self.ceilingclip[rw_x as usize] = (yl - 1) as i16;
+                    }
+                }
+
+                if self.bottomtexture != 0 {
+                    // bottom wall
+                    let mut mid = (self.pixlow.wrapping_add(HEIGHTUNIT - 1)) >> HEIGHTBITS;
+                    self.pixlow = self.pixlow.wrapping_add(self.pixlowstep);
+                    // no space above wall? — C re-reads ceilingclip here:
+                    // the top tier above may have just written it.
+                    let cc = self.ceilingclip[rw_x as usize] as i32;
+                    if mid <= cc {
+                        mid = cc + 1;
+                    }
+                    if mid <= yh {
+                        self.ds_yl = mid;
+                        self.ds_yh = yh;
+                        self.ds_texturemid = self.rw_bottomtexturemid;
+                        self.colfunc_get_column(self.bottomtexture, texturecolumn);
+                        self.floorclip[rw_x as usize] = mid as i16;
+                    } else {
+                        self.floorclip[rw_x as usize] = (yh + 1) as i16;
+                    }
+                } else {
+                    // no bottom wall
+                    if self.markfloor {
+                        self.floorclip[rw_x as usize] = (yh + 1) as i16;
+                    }
+                }
+
+                if self.maskedtexture {
+                    // save texturecol for backdrawing of masked mid
+                    // texture. The stored offset is biased by -rw_x (M2
+                    // convention), so the write indexes openings[(offset
+                    // + x)]; fixed_t -> short truncates like the C.
+                    let offset = self.drawsegs[self.ds_p]
+                        .maskedtexturecol
+                        .expect("maskedtexture without maskedtexturecol");
+                    let idx = (offset + rw_x) as usize;
+                    if idx < self.openings.len() {
+                        self.openings[idx] = texturecolumn as i16;
+                    }
+                }
+            }
+
+            // C body-end stepping (r_segs.c:358-360).
+            self.rw_scale = self.rw_scale.wrapping_add(self.rw_scalestep);
+            self.topfrac = self.topfrac.wrapping_add(self.topstep);
+            self.bottomfrac = self.bottomfrac.wrapping_add(self.bottomstep);
+            self.rw_x = rw_x + 1;
+        }
+    }
 }
+
+/// `HEIGHTBITS`/`HEIGHTUNIT` (r_segs.c:196-197).
+const HEIGHTBITS: i32 = 12;
+const HEIGHTUNIT: i32 = 1 << HEIGHTBITS;
+
+/// `FINETANGENT.len()` — the mask for the pi-periodic index (see the
+/// seg loop's comment on the C's out-of-range reads).
+const FINETANGENT_LEN: usize = crate::tables::FINETANGENT.len();

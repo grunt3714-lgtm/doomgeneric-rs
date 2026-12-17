@@ -38,6 +38,7 @@ pub mod p_spec;
 pub mod p_sight;
 pub mod r_bsp;
 pub mod r_data;
+pub mod r_draw;
 pub mod r_main;
 pub mod r_plane;
 pub mod r_segs;

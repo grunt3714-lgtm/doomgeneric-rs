@@ -9,13 +9,11 @@
 //! finished planes left-to-right, turning each run of marked columns into
 //! spans via [`Engine::r_make_spans`] / [`Engine::r_map_plane`].
 //!
-//! M2 lands the full plane machinery with the span/col drawer calls
-//! stubbed: `R_MapPlane`'s `spanfunc()` and `R_DrawPlanes`' `colfunc()`
-//! are no-ops until M3 ports `r_draw.c` (`R_DrawSpan` / `R_DrawColumn`).
-//! Because the seg loop (`R_RenderSegLoop`, also M3) never marks
-//! top/bottom yet, no plane ever has a marked column in M2 and nothing
-//! is drawn — the gate is "compiles, runs, no panics, baseline video
-//! output unchanged", exactly as M1.
+//! M3 (task 1908) wires the drawers: `R_MapPlane`'s `spanfunc()` calls
+//! `r_draw.rs`' `R_DrawSpan` / `R_DrawSpanLow`, and `R_DrawPlanes`' sky
+//! path resolves `R_GetColumn` into `dc_column` and calls `R_DrawColumn` /
+//! `R_DrawColumnLow`. The wall-column `colfunc` call lands with
+//! `R_RenderSegLoop` (M3, r_segs.rs).
 //!
 //! C keeps every symbol here as a file-scope global (r_plane.c:37-86);
 //! the port's convention is `Engine` fields, declared in engine.rs under
@@ -419,8 +417,15 @@ impl Engine {
         self.ds_x1 = x1;
         self.ds_x2 = x2;
 
-        // high or low detail
-        // TODO(M3): spanfunc() — R_DrawSpan / R_DrawSpanLow (r_draw.c).
+        // high or low detail (r_plane.c:169-170): spanfunc() — the port
+        // resolves the variant at the call site (r_main.c:698-711 assigns
+        // R_DrawSpan / R_DrawSpanLow by detailshift; detailLevel defaults
+        // to 0, m_menu.c:77).
+        if self.detailshift == 0 {
+            self.r_draw_span();
+        } else {
+            self.r_draw_span_low();
+        }
     }
 
     /// `R_DrawPlanes` (r_plane.c:360-446): at the end of each frame,
@@ -428,11 +433,10 @@ impl Engine {
     /// the column path (per-column angle → texture column); regular
     /// flats go through [`Engine::r_make_spans`].
     ///
-    /// M2: all plane arithmetic is faithful; `colfunc()` / `spanfunc()`
-    /// are stubs until M3 ports `r_draw.c`, and the seg loop that marks
-    /// top/bottom (M3) has not run yet, so no plane has marked columns
-    /// and nothing is emitted. The RANGECHECK overflow block
-    /// (r_plane.c:369-381) is not compiled in the C build and is omitted.
+    /// M3: the drawers are wired (`spanfunc` / the sky `colfunc`);
+    /// top/bottom marks arrive with `R_RenderSegLoop` (M3, r_segs.rs).
+    /// The RANGECHECK overflow block (r_plane.c:369-381) is not compiled
+    /// in the C build and is omitted.
     pub fn r_draw_planes(&mut self) {
         for pi in 0..self.lastvisplane {
             // Copy the plane's scalars out first: the sky path below
@@ -465,12 +469,13 @@ impl Engine {
                         let angle = ((self.viewangle as u32)
                             .wrapping_add(self.xtoviewangle[x as usize] as u32))
                             >> ANGLETOSKYSHIFT;
+                        // C: dc_yl = yl; dc_yh = yh; dc_x = x;
+                        self.ds_yl = yl;
+                        self.ds_yh = yh;
+                        self.ds_x = x;
                         // C: dc_source = R_GetColumn (skytexture, angle);
-                        //    colfunc ();
-                        // TODO(M3): the column drawer. R_GetColumn is a
-                        // pure lookup whose result only feeds colfunc,
-                        // so M2 skips the call (nothing observable).
-                        let _ = angle;
+                        // colfunc ();
+                        self.colfunc_get_column(self.skytexture, angle as i32);
                     }
                 }
                 continue;
@@ -526,14 +531,14 @@ impl Engine {
     /// assignment so the state matches C frame for frame.
     #[inline]
     fn ds_iscale_sky(&mut self) {
-        // TODO(M3): store into the drawer's dc_iscale field.
+        // C: dc_iscale = pspriteiscale>>detailshift (r_plane.c:397).
         self.ds_iscale = self.pspriteiscale >> self.detailshift;
     }
 
     /// The sky path's `dc_texturemid = skytexturemid` (r_plane.c:399).
     #[inline]
     fn ds_texturemid_sky(&mut self) {
-        // TODO(M3): store into the drawer's dc_texturemid field.
+        // C: dc_texturemid = skytexturemid (r_plane.c:399).
         self.ds_texturemid = self.skytexturemid;
     }
 }

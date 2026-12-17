@@ -230,8 +230,12 @@ impl Engine {
         self.centerxfrac = self.centerx << 16;
         self.centeryfrac = self.centery << 16;
         self.projection = self.centerxfrac;
-        self.viewwindowx = (SCREENWIDTH - self.viewwidth) / 2;
-        self.viewwindowy = (SCREENHEIGHT - self.viewheight) / 2;
+        // C r_main.c:713: R_InitBuffer (scaledviewwidth, viewheight) sets
+        // viewwindowx/viewwindowy. The port had its own formula here
+        // ((SCREENHEIGHT-viewheight)/2 = 16 for setblocks=10); doomgeneric's
+        // R_InitBuffer answers 0 for a full-width window — latent until M3
+        // made the drawers live (same class as M1's missing r_set_view_size).
+        self.r_init_buffer(self.scaledviewwidth, self.viewheight);
         self.r_init_texture_mapping();
 
         // C r_main.c:698-711 assigns the colfunc/spanfunc pointer set
@@ -240,8 +244,9 @@ impl Engine {
         // M3 (r_draw.c). detailLevel defaults to 0 (m_menu.c:77), so the
         // harness always runs the Normal variants.
 
-        // C: R_InitBuffer (scaledviewwidth, viewheight) — the port's
-        // video module owns the framebuffer; no analogue needed.
+        // C r_main.c:717-719 psprite scales follow; the C calls
+        // R_InitBuffer here — the port runs it above, before
+        // R_InitTextureMapping, matching the C's order (r_main.c:713).
 
         // psprite scales (r_main.c:717-719)
         self.pspriteiscale = FRACUNIT * SCREENWIDTH / self.viewwidth;
@@ -341,8 +346,22 @@ impl Engine {
         self.validcount += 1;
         // C: sscount = 0; (r_main.c:850) — subsectors visited this frame.
         self.sscount = 0;
-        // TODO(M3): the fixedcolormap block (r_main.c:852-860) —
-        //   walllights/scalelightfixed; needs the light tables.
+        // C r_main.c:852-865: the invulnerability/infrared fixedcolormap
+        // override. sizeof(lighttable_t) is 1 (r_defs.h:298 — it is a
+        // byte), so the offset is player->fixedcolormap*256 into the
+        // COLORMAP lump; walllights then points at the fixed row for every
+        // scale index. INVERSECOLORMAP (32) lands one past the 8192-byte
+        // lump — C reads zone slack there, the port's drawer answers 0
+        // (r_draw.rs module doc).
+        let pfcm = self.players[player as usize].fixedcolormap;
+        if pfcm != 0 {
+            let off = pfcm.wrapping_mul(256);
+            self.fixedcolormap = Some(off);
+            self.scalelightfixed = vec![off; crate::r_plane::MAXLIGHTSCALE as usize];
+            self.walllights = self.scalelightfixed.clone();
+        } else {
+            self.fixedcolormap = None;
+        }
     }
 
     /// `R_RenderPlayerView` (r_main.c:863-891): the per-frame renderer

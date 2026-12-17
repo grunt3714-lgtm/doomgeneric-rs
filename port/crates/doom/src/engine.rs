@@ -575,7 +575,7 @@ pub struct Engine {
     pub skytexturemid: i32,
     /// `fixedcolormap` (r_main.c): a `lighttable_t*` override (invul);
     /// the port stores the colormap byte offset (None = NULL). The setter
-    /// block in `R_SetupFrame` is M3.
+    /// block lives in `R_SetupFrame` (M3).
     pub fixedcolormap: Option<i32>,
     /// The span-drawer state `R_MapPlane`/`R_DrawPlanes` fill and
     /// `R_DrawSpan` consumes (r_draw.c's `ds_*` globals). M2 computes
@@ -601,6 +601,29 @@ pub struct Engine {
     /// `ds_source` (r_draw.c): C is `byte*` into a cached lump; the port
     /// stores the lump index.
     pub ds_source: Option<usize>,
+    /// `dc_source` (r_draw.c): the resolved column bytes, copied at the
+    /// colfunc call site (C holds a `byte*` into the texture lump; the
+    /// port copies — same bytes, no lifetime tangle).
+    pub dc_column: Vec<u8>,
+    /// `walllights` (r_main.c): the `lighttable_t*` row the seg loop
+    /// indexes — C holds a pointer into `scalelight[]` or
+    /// `scalelightfixed[]`; the port holds a copy of the chosen row
+    /// (read-only by index).
+    pub walllights: Vec<i32>,
+    /// `scalelightfixed[MAXLIGHTSCALE]` (r_main.c): the fixedcolormap row
+    /// `R_SetupFrame` fills when the player has invulnerability/infrared.
+    pub scalelightfixed: Vec<i32>,
+    /// The seg loop's stepping state (r_segs.c:676-700 ->
+    /// `R_RenderSegLoop`): `topfrac`/`bottomfrac` + per-row steps, and
+    /// the two-sided wall's `pixhigh`/`pixlow` + steps.
+    pub topfrac: i32,
+    pub bottomfrac: i32,
+    pub topstep: i32,
+    pub bottomstep: i32,
+    pub pixhigh: i32,
+    pub pixhighstep: i32,
+    pub pixlow: i32,
+    pub pixlowstep: i32,
     /// r_data.c's caches (`R_InitData`) plus the render working state that
     /// exists for the renderer lane (tasks 1906-1908). Nothing reads it yet.
     pub rdata: RData,
@@ -996,6 +1019,17 @@ impl Engine {
             ds_yl: 0,
             ds_yh: 0,
             ds_source: None,
+            dc_column: Vec::new(),
+            walllights: Vec::new(),
+            scalelightfixed: Vec::new(),
+            topfrac: 0,
+            bottomfrac: 0,
+            topstep: 0,
+            bottomstep: 0,
+            pixhigh: 0,
+            pixhighstep: 0,
+            pixlow: 0,
+            pixlowstep: 0,
             rdata: RData::new(),
             itemrespawnque: Vec::new(),
             itemrespawntime: Vec::new(),
