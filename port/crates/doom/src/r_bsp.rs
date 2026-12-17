@@ -520,11 +520,15 @@ impl Engine {
             bsp
         }) as usize;
 
-        // Recursively divide front space.
+        // Recursively divide front space, then gate the back space on the
+        // BACK child's bbox: C is `R_RenderBSPNode (bsp->children[side]);`
+        // then `if (R_CheckBBox (bsp->bbox[side^1])) R_RenderBSPNode
+        // (bsp->children[side^1]);` — bbox[j] is the bounding box of
+        // children[j], so the tested box is bbox[side^1], not bbox[side].
         let (front, back, bbox) = if side == 0 {
-            (ch0, ch1, bbox0)
+            (ch0, ch1, bbox1)
         } else {
-            (ch1, ch0, bbox1)
+            (ch1, ch0, bbox0)
         };
         self.r_render_bsp_node(lvl, front);
 
