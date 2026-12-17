@@ -361,6 +361,51 @@ pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32)
     }
 }
 
+impl Engine {
+    /// `R_ClearSprites` (r_things.c:307-312): called at frame start —
+    /// resets the vissprite queue to empty (C moves the pointer back to
+    /// `vissprites`).
+    pub fn r_clear_sprites(&mut self) {
+        self.rdata.vissprite_p = Some(0);
+    }
+
+    /// `R_DrawMasked` (r_things.c:949-982): draw the queued sprites back
+    /// to front, then render any masked mid-texture columns left over
+    /// (segments `R_DrawSprite` did not consume), then the psprites.
+    ///
+    /// C's `vsprsortedhead` walk becomes [`r_sort_vis_sprites`]' returned
+    /// order (same sequence element for element). `R_DrawPlayerSprites`
+    /// is unported — the `viewangleoffset == 0` gate is kept as the TODO
+    /// marker for it.
+    pub fn r_draw_masked(&mut self, lvl: &Level) {
+        let sorted = r_sort_vis_sprites(self);
+        // C: if (vissprite_p > vissprites) — the queue is non-empty.
+        if !sorted.is_empty() {
+            for &vs in &sorted {
+                r_draw_sprite(self, lvl, vs);
+            }
+        }
+
+        // Render any remaining masked mid textures (r_things.c:969-972):
+        // back to front over the drawsegs, each over its full range.
+        for dsp in (0..self.ds_p).rev() {
+            let (x1, x2, mtc) = {
+                let ds = &self.drawsegs[dsp];
+                (ds.x1, ds.x2, ds.maskedtexturecol)
+            };
+            if mtc.is_some() {
+                self.r_render_masked_seg_range(lvl, dsp, x1, x2);
+            }
+        }
+
+        // Draw the psprites on top of everything but does not draw on side
+        // views (r_things.c:975-978).
+        if self.viewangleoffset == 0 {
+            // TODO(M4c): R_DrawPlayerSprites();
+        }
+    }
+}
+
 /// Resolve one drawseg clip-list entry at absolute screen column `x`
 /// (r_things.c:905 `clipbot[x] = ds->sprbottomclip[x]` and friends).
 ///

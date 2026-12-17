@@ -419,7 +419,7 @@ impl Engine {
         self.r_clear_clip_segs();
         self.r_clear_draw_segs();
         self.r_clear_planes();
-        // TODO(M4): R_ClearSprites();
+        self.r_clear_sprites();
 
         // check for new console commands.
         self.net_update();
@@ -435,7 +435,7 @@ impl Engine {
         // Check for new console commands.
         self.net_update();
 
-        // TODO(M4): R_DrawMasked();
+        self.r_draw_masked(lvl);
 
         // Check for new console commands.
         self.net_update();
