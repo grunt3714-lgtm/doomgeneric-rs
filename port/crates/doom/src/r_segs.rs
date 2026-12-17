@@ -633,6 +633,184 @@ impl Engine {
             self.rw_x = rw_x + 1;
         }
     }
+
+    /// `R_RenderMaskedSegRange` (r_segs.c:96-180), M4/C3: draws the masked
+    /// mid-texture columns of one drawseg range — the wall column a sprite
+    /// stands in front of, back-drawn when the seg is nearer than the
+    /// sprite (`R_DrawSprite`) or left over at the end of the frame
+    /// (`R_DrawMasked`).
+    ///
+    /// C's globals become engine state (the pattern the seg loop already
+    /// uses): `curline`'s seg fields are copied out of the level, the
+    /// light-table selection runs as in `r_store_wall_range`, and
+    /// `maskedtexturecol` is the biased offset into `Engine::openings`
+    /// `R_StoreWallRange` recorded (consumer indexes absolute column x).
+    /// Each drawn column is fetched with `R_GetColumn - 3` semantics
+    /// ([`Engine::r_get_masked_column`] — the post start) and walked by
+    /// [`crate::r_things::r_draw_masked_column_bytes`], then reset to the
+    /// C's `SHRT_MAX` sentinel so the frame's leftover pass skips it.
+    ///
+    /// Divergences (all C-fault paths, unreachable on the gate's frames):
+    /// a seg without curline/sidedef/linedef, or a drawseg without
+    /// `maskedtexturecol`, returns instead of dereferencing NULL; a
+    /// one-sided line's NULL `backsector` falls back to the front sector's
+    /// heights (masked mids are two-sided by construction); `dc_iscale`'s
+    /// unsigned division guards `spryscale == 0` (C would divide by zero).
+    pub fn r_render_masked_seg_range(&mut self, lvl: &Level, dsi: usize, x1: i32, x2: i32) {
+        // curline = ds->curline; the seg's load-time fields (r_segs.c:107-110).
+        let cur_idx = match self.drawsegs[dsi].curline {
+            Some(c) => c,
+            None => return,
+        };
+        let mtc_off = match self.drawsegs[dsi].maskedtexturecol {
+            Some(m) => m,
+            None => return,
+        };
+        let (v1, v2, sd_idx, ld_idx, fs_idx, bs_idx) = {
+            let seg = &lvl.segs[cur_idx];
+            (
+                seg.v1,
+                seg.v2,
+                seg.sidedef,
+                seg.linedef,
+                seg.frontsector,
+                seg.backsector,
+            )
+        };
+        let (sd_mid, sd_rowoffset) = {
+            let sd = &lvl.sides[sd_idx.expect("R_RenderMaskedSegRange: seg without sidedef")];
+            (sd.midtexture_num, sd.rowoffset)
+        };
+        let texnum = self.rdata.texturetranslation[sd_mid as usize];
+        let linedef_flags = lvl.lines[ld_idx.expect("R_RenderMaskedSegRange: seg without linedef")].flags;
+        let fs_idx = fs_idx.expect("R_RenderMaskedSegRange: seg without frontsector");
+        let (fs_floor, fs_ceil, fs_light) = {
+            let fs = &lvl.sectors[fs_idx];
+            (fs.floorheight, fs.ceilingheight, fs.lightlevel)
+        };
+        // C: backsector is NULL for one-sided lines and would fault here;
+        // masked mids are two-sided by construction, so the fallback only
+        // keeps the port rendering on malformed maps.
+        let (bs_floor, bs_ceil) = match bs_idx {
+            Some(b) => (lvl.sectors[b].floorheight, lvl.sectors[b].ceilingheight),
+            None => (fs_floor, fs_ceil),
+        };
+
+        // Light-table selection (r_segs.c:115-124) — same shape as
+        // r_store_wall_range's block.
+        let pv1 = &lvl.vertexes[v1];
+        let pv2 = &lvl.vertexes[v2];
+        let mut lightnum = (fs_light as i32 >> LIGHTSEGSHIFT) + self.extralight;
+        if pv1.y == pv2.y {
+            lightnum -= 1;
+        } else if pv1.x == pv2.x {
+            lightnum += 1;
+        }
+        if lightnum < 0 {
+            self.walllights = self.scalelight[0].clone();
+        } else if lightnum >= LIGHTLEVELS {
+            self.walllights = self.scalelight[(LIGHTLEVELS - 1) as usize].clone();
+        } else {
+            self.walllights = self.scalelight[lightnum as usize].clone();
+        }
+
+        // rw_scalestep / spryscale (r_segs.c:126-128).
+        self.rw_scalestep = self.drawsegs[dsi].scalestep;
+        let mut spryscale = self.drawsegs[dsi].scale1.wrapping_add(
+            (x1 - self.drawsegs[dsi].x1).wrapping_mul(self.rw_scalestep),
+        );
+
+        // mfloorclip = ds->sprbottomclip; mceilingclip = ds->sprtopclip
+        // (r_segs.c:133-134). C assigns pointers; the port's clip arrays
+        // are persistent engine state, so fill them over the drawn range
+        // (the masked-column walk reads `mfloorclip[dc_x]` per post).
+        let (stopb, stop) = (
+            self.drawsegs[dsi].sprbottomclip,
+            self.drawsegs[dsi].sprtopclip,
+        );
+        let vals_b: Vec<Option<i32>> =
+            (x1..=x2).map(|x| crate::r_things::spr_clip_value(self, &stopb, x)).collect();
+        let vals_t: Vec<Option<i32>> =
+            (x1..=x2).map(|x| crate::r_things::spr_clip_value(self, &stop, x)).collect();
+        for (k, dc_x) in (x1..=x2).enumerate() {
+            if let (Some(slot), Some(v)) = (self.mfloorclip.get_mut(dc_x as usize), vals_b[k]) {
+                *slot = v;
+            }
+            if let (Some(slot), Some(v)) = (self.mceilingclip.get_mut(dc_x as usize), vals_t[k]) {
+                *slot = v;
+            }
+        }
+
+        // dc_texturemid (r_segs.c:139-149).
+        let mut dc_texturemid = if linedef_flags & ML_DONTPEGBOTTOM != 0 {
+            // Bottom of texture at bottom.
+            fs_floor
+                .max(bs_floor)
+                .wrapping_add(self.rdata.textureheight[texnum as usize])
+                .wrapping_sub(self.viewz)
+        } else {
+            // Top of texture at top.
+            fs_ceil.min(bs_ceil).wrapping_sub(self.viewz)
+        };
+        dc_texturemid = dc_texturemid.wrapping_add(sd_rowoffset);
+        self.ds_texturemid = dc_texturemid;
+        if let Some(fc) = self.fixedcolormap {
+            // C: dc_colormap = fixedcolormap; (r_segs.c:151-152).
+            self.ds_colormap = fc;
+        }
+
+        for dc_x in x1..=x2 {
+            self.spryscale = spryscale;
+            let mtc = self
+                .openings
+                .get((mtc_off.wrapping_add(dc_x)).max(0) as usize)
+                .copied()
+                .unwrap_or(i16::MAX) as i32;
+            if mtc != i16::MAX as i32 {
+                if self.fixedcolormap.is_none() {
+                    // C: index = spryscale>>LIGHTSCALESHIFT, clamped
+                    // (r_segs.c:157-161) — unsigned in C, so a negative
+                    // spryscale wraps huge and clamps; the u32 mirrors that.
+                    let mut index = (spryscale >> LIGHTSCALESHIFT) as u32;
+                    if index >= MAXLIGHTSCALE as u32 {
+                        index = (MAXLIGHTSCALE - 1) as u32;
+                    }
+                    self.ds_colormap = self.walllights[index as usize];
+                }
+                // sprtopscreen / dc_iscale (r_segs.c:163-164). dc_iscale is
+                // a vestige the masked walk never reads; the guard stands in
+                // for C's unsigned divide-by-zero.
+                self.sprtopscreen =
+                    self.centeryfrac.wrapping_sub(fixed_mul(self.ds_texturemid, spryscale));
+                self.ds_iscale = if spryscale as u32 == 0 {
+                    -1
+                } else {
+                    (0xffff_ffffu32 / spryscale as u32) as i32
+                };
+                // col = R_GetColumn(texnum, maskedtexturecol[dc_x]) - 3;
+                // R_DrawMaskedColumn(col); (r_segs.c:165-166). Copy the post
+                // chain out so the walk does not hold a borrow across the
+                // mutable column draws.
+                let bytes: Vec<u8> = {
+                    let col = self.rdata.r_get_masked_column(texnum, mtc, &mut self.wads);
+                    match col {
+                        crate::r_data::ColumnRef::Lump(b) => b.to_vec(),
+                        crate::r_data::ColumnRef::Composite(b) => b.to_vec(),
+                    }
+                };
+                crate::r_things::r_draw_masked_column_bytes(self, &bytes, 0);
+                // maskedtexturecol[dc_x] = SHRT_MAX (r_segs.c:167): the
+                // frame's leftover pass must skip this column.
+                if let Some(slot) = self
+                    .openings
+                    .get_mut((mtc_off.wrapping_add(dc_x)).max(0) as usize)
+                {
+                    *slot = i16::MAX;
+                }
+            }
+            spryscale = spryscale.wrapping_add(self.rw_scalestep);
+        }
+    }
 }
 
 /// `HEIGHTBITS`/`HEIGHTUNIT` (r_segs.c:196-197).

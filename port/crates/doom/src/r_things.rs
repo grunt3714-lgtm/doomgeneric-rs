@@ -13,7 +13,8 @@
 
 use crate::engine::Engine;
 use crate::m_fixed::fixed_mul;
-use crate::p_setup::{FRACBITS, FRACUNIT};
+use crate::p_setup::{Level, FRACBITS, FRACUNIT};
+use crate::r_bsp::{SprClip, SIL_BOTTOM, SIL_TOP};
 use crate::r_data::{SpriteDef, SpriteFrame};
 
 /// `R_InstallSpriteLump` rejects `frame >= 29` (r_things.c:109); C's
@@ -249,7 +250,18 @@ impl Engine {
 /// no lifetimes. Out-of-bounds reads answer 0, and a post whose
 /// `topdelta == 0xff` terminates the walk exactly like C's loop condition.
 pub(crate) fn r_draw_masked_column(e: &mut Engine, lump: usize, col_ofs: usize) {
+    // The post chain lives in the lump's data (sprite path: columnofs are
+    // offsets into the patch lump). Copy it out so the walk does not hold a
+    // borrow of `e.wads` across the mutable column draws.
     let data: Vec<u8> = e.wads.lump_data(lump).to_vec();
+    r_draw_masked_column_bytes(e, &data, col_ofs);
+}
+
+/// The post-walk core: `data` is the bytes the walk starts in — the sprite
+/// lump at [`r_draw_masked_column`]'s `col_ofs`, or the post start
+/// [`Engine::r_get_masked_column`] hands back for a masked mid column
+/// (`col_ofs = 0` there). Identical loop, two byte sources.
+pub(crate) fn r_draw_masked_column_bytes(e: &mut Engine, data: &[u8], col_ofs: usize) {
     let mut p = col_ofs;
     let basetexturemid = e.ds_texturemid;
     loop {
@@ -346,6 +358,227 @@ pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32)
         r_draw_masked_column(e, lump, col_ofs);
         dc_x += 1;
         frac = frac.wrapping_add(xiscale);
+    }
+}
+
+/// Resolve one drawseg clip-list entry at absolute screen column `x`
+/// (r_things.c:905 `clipbot[x] = ds->sprbottomclip[x]` and friends).
+///
+/// The port stores the C's `short*` clip pointers as [`SprClip`] variants:
+/// `Openings(off)` indexes `Engine::openings` at `off + x` (the bias
+/// `R_StoreWallRange` recorded, r_segs.rs), the sentinel arrays are
+/// indexed by absolute `x`. `None` is C's NULL — the C would fault on the
+/// dereference; the port leaves the column unclipped instead (the
+/// silhouette fixup at r_segs.rs guarantees the clips are set whenever the
+/// silhouette bits are, so this is unreachable on the gate's frames).
+pub(crate) fn spr_clip_value(e: &Engine, clip: &Option<SprClip>, x: i32) -> Option<i32> {
+    match clip {
+        Some(SprClip::Openings(off)) => e
+            .openings
+            .get((*off).wrapping_add(x).max(0) as usize)
+            .map(|&v| v as i32),
+        Some(SprClip::ScreenHeight) => e
+            .rdata
+            .screenheightarray
+            .get(x.max(0) as usize)
+            .map(|&v| v as i32),
+        Some(SprClip::NegOne) => e
+            .rdata
+            .negonearray
+            .get(x.max(0) as usize)
+            .map(|&v| v as i32),
+        None => None,
+    }
+}
+
+/// `R_SortVisSprites` (r_things.c:774-832): pull the vissprites out of the
+/// unsorted queue by `scale`, ascending — the C's `vsprsortedhead` list is
+/// walked front to back by `R_DrawMasked`, so the order is far-to-near…
+/// (smallest `scale` first: `scale = xscale << detailshift` grows as the
+/// sprite nears, so ascending is back to front).
+///
+/// C's doubly-linked unsorted/sorted lists become a `Vec<usize>`
+/// permutation: same scan order (array order), same strict `<` comparison
+/// (ties keep the earlier entry — the first minimum wins), so the produced
+/// order is the C's order element for element.
+pub(crate) fn r_sort_vis_sprites(e: &Engine) -> Vec<usize> {
+    let count = e.rdata.vissprite_p.unwrap_or(0);
+    if count == 0 {
+        // C returns before linking anything when the queue is empty.
+        return Vec::new();
+    }
+    let scales: Vec<i32> = e.rdata.vissprites[..count.min(e.rdata.vissprites.len())]
+        .iter()
+        .map(|v| v.scale)
+        .collect();
+    let mut unsorted: Vec<usize> = (0..scales.len()).collect();
+    let mut sorted: Vec<usize> = Vec::with_capacity(scales.len());
+    while !unsorted.is_empty() {
+        // C: bestscale = INT_MAX, scan the unsorted list, strict `<`.
+        let mut best_i = 0usize;
+        let mut bestscale = i32::MAX;
+        for (k, &i) in unsorted.iter().enumerate() {
+            if scales[i] < bestscale {
+                bestscale = scales[i];
+                best_i = k;
+            }
+        }
+        sorted.push(unsorted.remove(best_i));
+    }
+    sorted
+}
+
+/// `R_DrawSprite` (r_things.c:833-948): clip one queued vissprite against
+/// every drawseg that can obscure it, then draw the visible columns.
+///
+/// C's file-scope `clipbot`/`cliptop` statics become the engine's
+/// `mfloorclip`/`mceilingclip` arrays — in C `mfloorclip` is a pointer to
+/// `clipbot`, so the two are the same persistent state; the port keeps the
+/// arrays in engine state and C's `mfloorclip = clipbot` assignment needs
+/// no counterpart. The `-2` sentinel init, the per-seg clip copies and the
+/// final viewheight/-1 fill all run over `spr->x1..=spr->x2` exactly as C
+/// does (stale values outside that range persist, as in C).
+pub(crate) fn r_draw_sprite(e: &mut Engine, lvl: &Level, spr_idx: usize) {
+    let (sx1, sx2, sgx, sgy, sgz, sgzt, sscale) = {
+        let vs = &e.rdata.vissprites[spr_idx];
+        (
+            vs.x1, vs.x2, vs.gx, vs.gy, vs.gz, vs.gzt, vs.scale,
+        )
+    };
+
+    // C: for (x = spr->x1; x<=spr->x2; x++) clipbot[x] = cliptop[x] = -2;
+    for x in sx1..=sx2 {
+        if let Some(slot) = e.mfloorclip.get_mut(x as usize) {
+            *slot = -2;
+        }
+        if let Some(slot) = e.mceilingclip.get_mut(x as usize) {
+            *slot = -2;
+        }
+    }
+
+    // C: for (ds=ds_p-1; ds >= drawsegs; ds--) — scan back to front; the
+    // first drawseg with a greater scale is the clip seg.
+    for dsp in (0..e.ds_p).rev() {
+        let (dx1, dx2, sil, scale1, scale2, mtc, cur_idx, bsil, tsil, stop, stopb) = {
+            let ds = &e.drawsegs[dsp];
+            (
+                ds.x1,
+                ds.x2,
+                ds.silhouette,
+                ds.scale1,
+                ds.scale2,
+                ds.maskedtexturecol,
+                ds.curline,
+                ds.bsilheight,
+                ds.tsilheight,
+                ds.sprbottomclip,
+                ds.sprtopclip,
+            )
+        };
+        // C: does not cover sprite → skip.
+        if dx1 > sx2 || dx2 < sx1 || (sil == 0 && mtc.is_none()) {
+            continue;
+        }
+        let r1 = dx1.max(sx1);
+        let r2 = dx2.min(sx2);
+        let (lowscale, scale) = if scale1 > scale2 {
+            (scale2, scale1)
+        } else {
+            (scale1, scale2)
+        };
+        if scale < sscale
+            || (lowscale < sscale && !seg_back_side(e, lvl, cur_idx, sgx, sgy))
+        {
+            // seg is in front of the sprite piece: its masked mid texture
+            // (if any) still has to be drawn, then move on.
+            if mtc.is_some() {
+                e.r_render_masked_seg_range(lvl, dsp, r1, r2);
+            }
+            continue;
+        }
+
+        // Clip this piece of the sprite (doomgeneric's simplified
+        // silhouette test — r_things.c:894-899).
+        let mut silhouette = sil;
+        if sgz >= bsil {
+            silhouette &= !SIL_BOTTOM;
+        }
+        if sgzt <= tsil {
+            silhouette &= !SIL_TOP;
+        }
+        if silhouette == 1 {
+            // bottom sil
+            for x in r1..=r2 {
+                if e.mfloorclip.get(x as usize) == Some(&-2) {
+                    if let Some(v) = spr_clip_value(e, &stopb, x) {
+                        if let Some(slot) = e.mfloorclip.get_mut(x as usize) {
+                            *slot = v;
+                        }
+                    }
+                }
+            }
+        } else if silhouette == 2 {
+            // top sil
+            for x in r1..=r2 {
+                if e.mceilingclip.get(x as usize) == Some(&-2) {
+                    if let Some(v) = spr_clip_value(e, &stop, x) {
+                        if let Some(slot) = e.mceilingclip.get_mut(x as usize) {
+                            *slot = v;
+                        }
+                    }
+                }
+            }
+        } else if silhouette == 3 {
+            // both
+            for x in r1..=r2 {
+                if e.mfloorclip.get(x as usize) == Some(&-2) {
+                    if let Some(v) = spr_clip_value(e, &stopb, x) {
+                        if let Some(slot) = e.mfloorclip.get_mut(x as usize) {
+                            *slot = v;
+                        }
+                    }
+                }
+                if e.mceilingclip.get(x as usize) == Some(&-2) {
+                    if let Some(v) = spr_clip_value(e, &stop, x) {
+                        if let Some(slot) = e.mceilingclip.get_mut(x as usize) {
+                            *slot = v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // All clipping has been performed, so draw the sprite: unclipped
+    // columns default to viewheight (bottom) / -1 (top) — r_things.c:929-937.
+    for x in sx1..=sx2 {
+        if e.mfloorclip.get(x as usize) == Some(&-2) {
+            if let Some(slot) = e.mfloorclip.get_mut(x as usize) {
+                *slot = e.viewheight;
+            }
+        }
+        if e.mceilingclip.get(x as usize) == Some(&-2) {
+            if let Some(slot) = e.mceilingclip.get_mut(x as usize) {
+                *slot = -1;
+            }
+        }
+    }
+    // C: mfloorclip = clipbot; mceilingclip = cliptop; — the port's arrays
+    // ARE those arrays; nothing to swap.
+    r_draw_vis_sprite(e, spr_idx, sx1, sx2);
+}
+
+/// `!R_PointOnSegSide(spr->gx, spr->gy, ds->curline)` (r_things.c:881):
+/// true when the sprite's world position is on the FRONT side of the
+/// drawseg's line (the seg does not obscure the sprite). A drawseg without
+/// a curline is C's NULL dereference; the port treats it as front (the
+/// masked-texture branch then runs if and only if the seg has one).
+fn seg_back_side(e: &Engine, lvl: &Level, cur_idx: Option<usize>, gx: i32, gy: i32) -> bool {
+    match cur_idx {
+        None => false,
+        Some(seg_idx) => {
+            e.r_point_on_seg_side(lvl, gx, gy, &lvl.segs[seg_idx]) != 0
+        }
     }
 }
 
