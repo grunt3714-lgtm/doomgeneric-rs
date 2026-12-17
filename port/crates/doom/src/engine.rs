@@ -521,6 +521,86 @@ pub struct Engine {
     pub toptexture: i32,
     pub bottomtexture: i32,
     pub maskedtexture: bool,
+    // ---- renderer plane/span state (task 1908 M2) ----
+    // C keeps these as file-scope globals (r_plane.c:37-86, r_draw.c's
+    // ds_* state); the port's convention is Engine fields.
+    /// `visplanes[MAXVISPLANES]` / `lastvisplane` (r_plane.c:45-47).
+    pub visplanes: Vec<crate::r_plane::VisPlane>,
+    pub lastvisplane: usize,
+    /// `floorplane` / `ceilingplane` (r_plane.c:48-49): the visplane the
+    /// traversal is currently marking — level indices into `visplanes`.
+    pub floorplane: Option<usize>,
+    pub ceilingplane: Option<usize>,
+    /// `openings[MAXOPENINGS]` / `lastopening` (r_plane.c:52-54):
+    /// MAXOPENINGS = SCREENWIDTH*64 = 20480.
+    pub openings: Vec<i16>,
+    pub lastopening: usize,
+    /// `floorclip` / `ceilingclip` (r_plane.c:62-63): per-column clip,
+    /// C `short[SCREENWIDTH]`.
+    pub floorclip: Vec<i16>,
+    pub ceilingclip: Vec<i16>,
+    /// `spanstart` / `spanstop` (r_plane.c:69-70).
+    pub spanstart: Vec<i32>,
+    pub spanstop: Vec<i32>,
+    /// `planeheight` (r_plane.c:76).
+    pub planeheight: i32,
+    /// `yslope[SCREENHEIGHT]` / `distscale[SCREENWIDTH]` (r_plane.c:78-79),
+    /// built by `R_ExecuteSetViewSize`.
+    pub yslope: Vec<i32>,
+    pub distscale: Vec<i32>,
+    /// `basexscale` / `baseyscale` (r_plane.c:80-81).
+    pub basexscale: i32,
+    pub baseyscale: i32,
+    /// `cachedheight`/`cacheddistance`/`cachedxstep`/`cachedystep`
+    /// (r_plane.c:83-86): R_MapPlane's per-row cache.
+    pub cachedheight: Vec<i32>,
+    pub cacheddistance: Vec<i32>,
+    pub cachedxstep: Vec<i32>,
+    pub cachedystep: Vec<i32>,
+    /// `planezlight` (r_plane.c:75): C is a `lighttable_t**` row pointer;
+    /// the port stores the row index into `zlight` (None = unset).
+    pub planezlight: Option<usize>,
+    /// `zlight[LIGHTLEVELS][MAXLIGHTZ]` (r_main.c:102), built by
+    /// `R_InitLightTables`. C stores `colormaps + level*256` pointers;
+    /// the port stores the byte offset `level*256` into the cached
+    /// COLORMAP lump (the draw layer adds the base).
+    pub zlight: Vec<Vec<i32>>,
+    /// `scalelight[LIGHTLEVELS][MAXLIGHTSCALE]` (r_main.c:100), built by
+    /// `R_ExecuteSetViewSize`; same offset representation as `zlight`.
+    pub scalelight: Vec<Vec<i32>>,
+    /// `pspritescale` / `pspriteiscale` (r_main.c:718-719).
+    pub pspritescale: i32,
+    pub pspriteiscale: i32,
+    /// `skytexturemid` (r_sky.c:39): `R_InitSkyMap` sets 100*FRACUNIT.
+    pub skytexturemid: i32,
+    /// `fixedcolormap` (r_main.c): a `lighttable_t*` override (invul);
+    /// the port stores the colormap byte offset (None = NULL). The setter
+    /// block in `R_SetupFrame` is M3.
+    pub fixedcolormap: Option<i32>,
+    /// The span-drawer state `R_MapPlane`/`R_DrawPlanes` fill and
+    /// `R_DrawSpan` consumes (r_draw.c's `ds_*` globals). M2 computes
+    /// them faithfully; the drawer itself lands with M3.
+    pub ds_xfrac: i32,
+    pub ds_yfrac: i32,
+    pub ds_xstep: i32,
+    pub ds_ystep: i32,
+    /// `ds_colormap` (r_draw.c): byte offset into the cached COLORMAP
+    /// lump (C: `lighttable_t*`).
+    pub ds_colormap: i32,
+    pub ds_y: i32,
+    pub ds_x1: i32,
+    pub ds_x2: i32,
+    /// `dc_iscale` / `dc_texturemid` / `dc_x` / `dc_yl` / `dc_yh`
+    /// (r_draw.c's column-drawer state): the sky path of `R_DrawPlanes`
+    /// sets iscale/texturemid per plane and the column per pixel in M3.
+    pub ds_iscale: i32,
+    pub ds_texturemid: i32,
+    pub ds_x: i32,
+    pub ds_yl: i32,
+    pub ds_yh: i32,
+    /// `ds_source` (r_draw.c): C is `byte*` into a cached lump; the port
+    /// stores the lump index.
+    pub ds_source: Option<usize>,
     /// r_data.c's caches (`R_InitData`) plus the render working state that
     /// exists for the renderer lane (tasks 1906-1908). Nothing reads it yet.
     pub rdata: RData,
@@ -876,6 +956,46 @@ impl Engine {
             toptexture: 0,
             bottomtexture: 0,
             maskedtexture: false,
+            visplanes: Vec::new(),
+            lastvisplane: 0,
+            floorplane: None,
+            ceilingplane: None,
+            openings: Vec::new(),
+            lastopening: 0,
+            floorclip: Vec::new(),
+            ceilingclip: Vec::new(),
+            spanstart: Vec::new(),
+            spanstop: Vec::new(),
+            planeheight: 0,
+            yslope: Vec::new(),
+            distscale: Vec::new(),
+            basexscale: 0,
+            baseyscale: 0,
+            cachedheight: Vec::new(),
+            cacheddistance: Vec::new(),
+            cachedxstep: Vec::new(),
+            cachedystep: Vec::new(),
+            planezlight: None,
+            zlight: Vec::new(),
+            scalelight: Vec::new(),
+            pspritescale: 0,
+            pspriteiscale: 0,
+            skytexturemid: 0,
+            fixedcolormap: None,
+            ds_xfrac: 0,
+            ds_yfrac: 0,
+            ds_xstep: 0,
+            ds_ystep: 0,
+            ds_colormap: 0,
+            ds_y: 0,
+            ds_x1: 0,
+            ds_x2: 0,
+            ds_iscale: 0,
+            ds_texturemid: 0,
+            ds_x: 0,
+            ds_yl: 0,
+            ds_yh: 0,
+            ds_source: None,
             rdata: RData::new(),
             itemrespawnque: Vec::new(),
             itemrespawntime: Vec::new(),

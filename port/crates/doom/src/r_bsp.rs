@@ -63,10 +63,11 @@ pub struct ClipRange {
     pub last: i32,
 }
 
-/// Which of the two constant sprite-clip arrays a drawseg points at. C
-/// stores `short*` (NULL / `screenheightarray` / `negonearray`, r_defs.h:323);
-/// the arrays themselves land with M4 — the tag is all the list-building
-/// needs, and it is what M4's `R_DrawSprite` will dereference.
+/// Which of the sprite-clip sources a drawseg points at. C stores
+/// `short*` (NULL / `screenheightarray` / `negonearray`, r_defs.h:323;
+/// or a run copied into `openings` by `R_StoreWallRange`, r_segs.c:
+/// 714-729); the port stores the source as a tag plus, for the openings
+/// case, the element offset.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum SprClip {
     /// `screenheightarray` (r_main.c:712).
@@ -74,6 +75,11 @@ pub enum SprClip {
     ScreenHeight,
     /// `negonearray` (r_main.c:713).
     NegOne,
+    /// A run copied into `openings` (r_segs.c:719/727): C stores the
+    /// biased pointer `lastopening - start`, so the consumer (M4's
+    /// `R_DrawSprite`) reads `openings[(offset + x) as usize]` for the
+    /// absolute column x.
+    Openings(i32),
 }
 
 /// `drawseg_t` (r_defs.h:308-331): one drawn wall range.
@@ -429,9 +435,9 @@ impl Engine {
 
     /// `R_Subsector` (r_bsp.c:490-545): process the segs of one subsector.
     ///
-    /// M1 scope: the plane setup (`R_FindPlane`, r_bsp.c:505-521) lands with
-    /// M2 and the sprite hookup (`R_AddSprites`, r_bsp.c:523) with M4; both
-    /// are marked TODO and neither affects the lists built here.
+    /// M2 scope: the visplane accumulation (`R_FindPlane`, r_bsp.c:505-521)
+    /// lands here; the sprite hookup (`R_AddSprites`, r_bsp.c:523) stays
+    /// M4.
     pub fn r_subsector(&mut self, lvl: &mut Level, num: i32) {
         self.sscount += 1;
 
@@ -443,9 +449,32 @@ impl Engine {
         };
         self.frontsector = sector;
 
-        // TODO(M2): floorplane = R_FindPlane(frontsector->floorheight,
-        //   frontsector->floorpic, frontsector->lightlevel); ceilingplane
-        //   likewise (r_bsp.c:505-521) — needs the plane list (r_plane.c).
+        // Accumulate visplanes (r_bsp.c:505-521): the subsector's floor
+        // and ceiling join the shared plane list when they are on the
+        // visible side of the view point. A sky ceiling always joins (its
+        // height is irrelevant — R_FindPlane folds all sky into one
+        // (0, skyflatnum, 0) plane).
+        let sector_idx = sector.expect("R_Subsector: subsector without sector");
+        let (fh, fp, ch, cp, light) = {
+            let fs = &lvl.sectors[sector_idx];
+            (
+                fs.floorheight,
+                i32::from(fs.floorpic),
+                fs.ceilingheight,
+                i32::from(fs.ceilingpic),
+                i32::from(fs.lightlevel),
+            )
+        };
+        self.floorplane = if fh < self.viewz {
+            Some(self.r_find_plane(fh, fp, light))
+        } else {
+            None
+        };
+        self.ceilingplane = if ch > self.viewz || cp == self.skyflatnum {
+            Some(self.r_find_plane(ch, cp, light))
+        } else {
+            None
+        };
         // TODO(M4): R_AddSprites(frontsector) (r_bsp.c:523) — r_things.c.
 
         let mut line = firstline as usize;

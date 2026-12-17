@@ -10,7 +10,9 @@ use crate::engine::Engine;
 use crate::m_fixed::{fixed_div, fixed_mul};
 use crate::p_setup::{Level, FRACUNIT, NF_SUBSECTOR};
 use crate::tables::FINETANGENT;
-use crate::tables_math::{finesine, finecosine, slope_div, ANG90, ANG180, ANG270, FINEANGLES, FINEMASK};
+use crate::tables_math::{
+    finesine, finecosine, slope_div, ANG90, ANG180, ANG270, ANGLETOFINESHIFT, FINEANGLES, FINEMASK,
+};
 
 /// `FIELDOFVIEW` (r_main.c).
 pub const FIELDOFVIEW: i32 = 2048;
@@ -231,6 +233,95 @@ impl Engine {
         self.viewwindowx = (SCREENWIDTH - self.viewwidth) / 2;
         self.viewwindowy = (SCREENHEIGHT - self.viewheight) / 2;
         self.r_init_texture_mapping();
+
+        // C r_main.c:698-711 assigns the colfunc/spanfunc pointer set
+        // here (Normal vs Low by detailshift). The port resolves the
+        // variant at the call sites instead; the drawer itself lands with
+        // M3 (r_draw.c). detailLevel defaults to 0 (m_menu.c:77), so the
+        // harness always runs the Normal variants.
+
+        // C: R_InitBuffer (scaledviewwidth, viewheight) — the port's
+        // video module owns the framebuffer; no analogue needed.
+
+        // psprite scales (r_main.c:717-719)
+        self.pspriteiscale = FRACUNIT * SCREENWIDTH / self.viewwidth;
+        self.pspritescale = FRACUNIT * self.viewwidth / SCREENWIDTH;
+
+        // thing clipping (r_main.c:721-723): C fills
+        // screenheightarray[i] = viewheight and hands out pointers to it;
+        // the port's SprClip enum carries the same information as a tag
+        // (M1), so the array has no analogue.
+
+        // planes (r_main.c:725-737)
+        self.r_planes_alloc_once();
+        for i in 0..self.viewheight {
+            let mut dy = ((i - self.viewheight / 2) << 16) + FRACUNIT / 2;
+            dy = dy.abs();
+            self.yslope[i as usize] =
+                fixed_div(((self.viewwidth << self.detailshift) / 2) * FRACUNIT, dy);
+        }
+
+        for i in 0..self.viewwidth {
+            let cosadj =
+                finecosine((self.xtoviewangle[i as usize] >> ANGLETOFINESHIFT) as i32).abs();
+            self.distscale[i as usize] = fixed_div(FRACUNIT, cosadj);
+        }
+
+        // Calculate the light levels to use for each level / scale
+        // combination (r_main.c:739-756). C stores `colormaps + level*256`
+        // pointers; the port stores the byte offset into the cached
+        // COLORMAP lump (the draw layer adds the base).
+        for i in 0..crate::r_plane::LIGHTLEVELS {
+            let startmap = ((crate::r_plane::LIGHTLEVELS - 1 - i) * 2)
+                * crate::r_plane::NUMCOLORMAPS
+                / crate::r_plane::LIGHTLEVELS;
+            let row: Vec<i32> = (0..crate::r_plane::MAXLIGHTSCALE)
+                .map(|j| {
+                    let mut level = startmap
+                        - j * SCREENWIDTH / (self.viewwidth << self.detailshift)
+                        / crate::r_plane::DISTMAP;
+                    if level < 0 {
+                        level = 0;
+                    }
+                    if level >= crate::r_plane::NUMCOLORMAPS {
+                        level = crate::r_plane::NUMCOLORMAPS - 1;
+                    }
+                    level * 256
+                })
+                .collect();
+            if i as usize >= self.scalelight.len() {
+                self.scalelight.resize((i + 1) as usize, Vec::new());
+            }
+            self.scalelight[i as usize] = row;
+        }
+    }
+
+    /// `R_InitLightTables` (r_main.c:610-638): only the zlight table —
+    /// scalelight changes with the view size and is built by
+    /// [`Engine::r_execute_set_view_size`]. C stores `colormaps + level*
+    /// 256` pointers; the port stores the byte offset into the cached
+    /// COLORMAP lump, which is address-independent pure arithmetic.
+    pub fn r_init_light_tables(&mut self) {
+        use crate::r_plane::{DISTMAP, LIGHTLEVELS, LIGHTZSHIFT, MAXLIGHTZ, NUMCOLORMAPS};
+        let mut zlight = Vec::with_capacity(LIGHTLEVELS as usize);
+        for i in 0..LIGHTLEVELS {
+            let startmap = ((LIGHTLEVELS - 1 - i) * 2) * NUMCOLORMAPS / LIGHTLEVELS;
+            let mut row = Vec::with_capacity(MAXLIGHTZ as usize);
+            for j in 0..MAXLIGHTZ {
+                let scale = fixed_div((SCREENWIDTH / 2 * FRACUNIT), (j + 1) << LIGHTZSHIFT)
+                    >> crate::r_plane::LIGHTSCALESHIFT;
+                let mut level = startmap - scale / DISTMAP;
+                if level < 0 {
+                    level = 0;
+                }
+                if level >= NUMCOLORMAPS {
+                    level = NUMCOLORMAPS - 1;
+                }
+                row.push(level * 256);
+            }
+            zlight.push(row);
+        }
+        self.zlight = zlight;
     }
 
     /// `R_SetupFrame` (r_main.c): latch the view globals for a player.
@@ -267,7 +358,8 @@ impl Engine {
         // Clear buffers.
         self.r_clear_clip_segs();
         self.r_clear_draw_segs();
-        // TODO(M2): R_ClearPlanes();  TODO(M4): R_ClearSprites();
+        self.r_clear_planes();
+        // TODO(M4): R_ClearSprites();
 
         // check for new console commands.
         self.net_update();
@@ -278,7 +370,7 @@ impl Engine {
         // Check for new console commands.
         self.net_update();
 
-        // TODO(M2): R_DrawPlanes();
+        self.r_draw_planes();
 
         // Check for new console commands.
         self.net_update();

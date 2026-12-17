@@ -1,20 +1,20 @@
-//! `r_segs.c` — wall-range storage (task 1908, M1 slice).
+//! `r_segs.c` — wall-range storage (task 1908; M1 slice + M2 plane hooks).
 //!
 //! `R_StoreWallRange` (r_segs.c:371-743) builds one `drawseg_t` per visible
-//! wall span. The M1 slice ports everything that writes list state — the
+//! wall span. The M1 slice ported everything that writes list state — the
 //! scale computation, the texture-boundary/silhouette logic, `rw_offset` and
-//! the view-plane mark corrections. Deferred, with TODOs at the point of use:
+//! the view-plane mark corrections. M2 added the plane hooks: the two
+//! `R_CheckPlane` calls (r_segs.c:705-709), the masked-texture allocation
+//! (`lastopening`/`maskedtexturecol`, r_segs.c:603-610) and the sprite-clip
+//! table copies into `openings` (r_segs.c:714-729). Still deferred, with
+//! TODOs at the point of use:
 //!
 //! - the per-column stepping values (`worldtop >>= 4`, `topstep`/`topfrac`/
 //!   `bottomstep`/`bottomfrac`, `pixhigh`/`pixlow`, r_segs.c:676-700) —
 //!   consumed only by `R_RenderSegLoop` (M3);
-//! - the two `R_CheckPlane` calls (r_segs.c:702-706) — M2's plane list;
-//! - `R_RenderSegLoop` itself (r_segs.c:708) — M3's column drawing;
-//! - the sprite-clip table copies (r_segs.c:710-730) — need M2's
-//!   `ceilingclip`/`floorclip`/`openings`;
-//! - the masked-texture allocation (`lastopening`/`maskedtexturecol`,
-//!   r_segs.c:605-611) — deferred with them; the `maskedtexture` flag is
-//!   still set, because the silhouette fixup at the end reads it.
+//! - `R_RenderSegLoop` itself (r_segs.c:711) — M3's column drawing; it is
+//!   what marks the visplane top/bottom bytes, so until it lands no plane
+//!   ever has a marked column and `R_DrawPlanes` emits nothing.
 //!
 //! The lighting block (`lightnum`/`walllights`, r_segs.c:634-651) is M3 —
 //! it only picks a light table for the column drawer.
@@ -254,14 +254,19 @@ impl Engine {
             self.rw_toptexturemid = self.rw_toptexturemid.wrapping_add(sd_rowoffset);
             self.rw_bottomtexturemid = self.rw_bottomtexturemid.wrapping_add(sd_rowoffset);
 
-            // Allocate space for masked texture tables (r_segs.c:605-611).
+            // Allocate space for masked texture tables (r_segs.c:603-610).
             if sd_mid != 0 {
                 // Masked midtexture.
                 self.maskedtexture = true;
-                // TODO(M2): ds_p->maskedtexturecol = maskedtexturecol =
+                // C: ds_p->maskedtexturecol = maskedtexturecol =
                 //   lastopening - rw_x; lastopening += rw_stopx - rw_x;
-                //   — needs `openings`/`lastopening` (reset by
-                //   R_ClearPlanes, r_plane.c:191).
+                // The stored value is an element offset biased by -rw_x,
+                // so the consumer (R_RenderSegLoop, M3) indexes with the
+                // absolute column x: openings[(offset + x)]. C's global
+                // `maskedtexturecol` has no other reader in this build.
+                self.drawsegs[dsp].maskedtexturecol =
+                    Some(self.lastopening as i32 - self.rw_x);
+                self.lastopening += (self.rw_stopx - self.rw_x) as usize;
             }
         }
 
@@ -308,11 +313,51 @@ impl Engine {
         // TODO(M3): the stepping values (r_segs.c:676-700: worldtop/
         //   worldbottom >>= 4, topstep/topfrac/bottomstep/bottomfrac,
         //   pixhigh/pixlow) — consumed by R_RenderSegLoop only.
-        // TODO(M2): R_CheckPlane(ceilingplane/floorplane, rw_x, rw_stopx-1)
-        //   (r_segs.c:702-706).
-        // TODO(M3): R_RenderSegLoop() (r_segs.c:708).
-        // TODO(M2/M4): the sprite-clip table copies (r_segs.c:710-730) —
-        //   ceilingclip/floorclip/openings.
+
+        // Render it (r_segs.c:704-709): split this seg's column range off
+        // the current visplanes. markceiling/markfloor true here implies
+        // R_Subsector allocated the plane — the wrong-side tests above
+        // mirror R_Subsector's R_FindPlane guards exactly — so the Option
+        // is always Some when the flag is set.
+        if self.markceiling {
+            let pl = self
+                .ceilingplane
+                .expect("markceiling without ceilingplane");
+            self.ceilingplane = Some(self.r_check_plane(pl, self.rw_x, self.rw_stopx - 1));
+        }
+        if self.markfloor {
+            let pl = self.floorplane.expect("markfloor without floorplane");
+            self.floorplane = Some(self.r_check_plane(pl, self.rw_x, self.rw_stopx - 1));
+        }
+
+        // TODO(M3): R_RenderSegLoop() (r_segs.c:711).
+
+        // Save sprite clipping info (r_segs.c:714-729): copy the per-
+        // column clip values into `openings` so sprites behind this seg
+        // clip correctly. The stored offset is biased by -start (C's
+        // pointer arithmetic `lastopening - start`), so the consumer
+        // (R_DrawSprite, M4) indexes with the absolute column x.
+        if ((self.drawsegs[dsp].silhouette & SIL_TOP) != 0 || self.maskedtexture)
+            && self.drawsegs[dsp].sprtopclip.is_none()
+        {
+            for i in start..self.rw_stopx {
+                self.openings[self.lastopening + (i - start) as usize] =
+                    self.ceilingclip[i as usize];
+            }
+            self.drawsegs[dsp].sprtopclip = Some(SprClip::Openings(self.lastopening as i32 - start));
+            self.lastopening += (self.rw_stopx - start) as usize;
+        }
+
+        if ((self.drawsegs[dsp].silhouette & SIL_BOTTOM) != 0 || self.maskedtexture)
+            && self.drawsegs[dsp].sprbottomclip.is_none()
+        {
+            for i in start..self.rw_stopx {
+                self.openings[self.lastopening + (i - start) as usize] =
+                    self.floorclip[i as usize];
+            }
+            self.drawsegs[dsp].sprbottomclip = Some(SprClip::Openings(self.lastopening as i32 - start));
+            self.lastopening += (self.rw_stopx - start) as usize;
+        }
 
         // Masked-texture silhouette fixup (r_segs.c:732-741).
         if self.maskedtexture && (self.drawsegs[dsp].silhouette & SIL_TOP) == 0 {

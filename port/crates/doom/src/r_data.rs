@@ -20,7 +20,7 @@
 //! yet, so running it leaves every trace line unchanged (the title trace and
 //! the `diff-demo-video` divergence both stay as they were).
 
-use crate::p_setup::FRACBITS;
+use crate::p_setup::{FRACBITS, FRACUNIT};
 use crate::r_main::SCREENWIDTH;
 use crate::w_wad::{Wads, PU_CACHE, PU_STATIC};
 
@@ -761,11 +761,30 @@ impl RData {
 }
 
 impl crate::engine::Engine {
-    /// `R_Init` (r_main.c:767): load the renderer's data caches, then build
-    /// the view-angle tables. Previously an empty stub (the renderer was not
-    /// ported); now it populates the r_data caches, which nothing reads yet.
+    /// `R_Init` (r_main.c:767-787): load the renderer's data caches, then
+    /// set the view size, light tables and sky mid. Previously an empty
+    /// stub (the renderer was not ported); now it populates the r_data
+    /// caches.
     pub fn r_init(&mut self) {
         self.rdata.r_init_data(&mut self.wads);
+        // C's order: R_InitData, R_InitPointToAngle, R_InitTables (ported
+        // elsewhere), R_SetViewSize(screenblocks, detailLevel),
+        // R_InitPlanes (a no-op, r_plane.c:94-97), R_InitLightTables,
+        // R_InitSkyMap, R_InitTranslationTables (r_init_data builds the
+        // translation tables), framecount = 0.
+        //
+        // R_SetViewSize only latches setblocks/setdetail/setsizeneeded —
+        // WITHOUT it, setblocks stays 0 and the first
+        // R_ExecuteSetViewSize builds viewwidth=0, silently emptying
+        // every plane/sprite scale table. C reaches the first draw with
+        // setblocks=10 (screenblocks default, m_menu.c:78) and
+        // detailLevel=0 (m_menu.c:77), so the harness runs the Normal
+        // draw variants.
+        self.r_set_view_size(self.screenblocks, self.detail_level);
+        self.r_init_light_tables();
+        // R_InitSkyMap (r_sky.c:47-51) sets only skytexturemid; the sky
+        // flat itself resolves per-level in G_InitNew.
+        self.skytexturemid = 100 * FRACUNIT;
         self.r_init_texture_mapping();
     }
 
