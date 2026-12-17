@@ -184,7 +184,12 @@ impl Engine {
             std::mem::swap(&mut dx, &mut dy);
         }
         let frac = if dx != 0 { fixed_div(dy, dx) } else { 0 };
-        let angle = ((crate::tables::TANTOANGLE[(frac >> 11) as usize] as u32) + ANG90) >> 19;
+        // C (r_main.c:408): tantoangle[frac>>DBITS] with DBITS =
+        // FRACBITS-SLOPEBITS = 16-11 = 5 — the full 2049-entry table.
+        // Shifting by SLOPEBITS (11) instead indexes only the first 33
+        // entries and skews every R_PointToDist result (and every scale
+        // derived from rw_distance via R_ScaleFromGlobalAngle's den).
+        let angle = ((crate::tables::TANTOANGLE[(frac >> 5) as usize] as u32) + ANG90) >> 19;
         fixed_div(dx, finesine(angle as i32))
     }
 
