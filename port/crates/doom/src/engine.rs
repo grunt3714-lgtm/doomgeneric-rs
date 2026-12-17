@@ -587,6 +587,15 @@ pub struct Engine {
     /// `ds_colormap` (r_draw.c): byte offset into the cached COLORMAP
     /// lump (C: `lighttable_t*`).
     pub ds_colormap: i32,
+    /// `mfloorclip[SCREENWIDTH]` (r_things.c file-scope):
+    /// per-column floor clip for the masked draw (M4).
+    pub mfloorclip: Vec<i32>,
+    /// `mceilingclip[SCREENWIDTH]` (r_things.c file-scope) (M4).
+    pub mceilingclip: Vec<i32>,
+    /// `spryscale` (r_things.c): sprite vertical scale, fixed point (M4).
+    pub spryscale: i32,
+    /// `sprtopscreen` (r_things.c): fixed-point y of the sprite top (M4).
+    pub sprtopscreen: i32,
     pub ds_y: i32,
     pub ds_x1: i32,
     pub ds_x2: i32,
@@ -1010,6 +1019,10 @@ impl Engine {
             ds_xstep: 0,
             ds_ystep: 0,
             ds_colormap: 0,
+            mfloorclip: vec![0; crate::r_main::SCREENWIDTH as usize],
+            mceilingclip: vec![0; crate::r_main::SCREENWIDTH as usize],
+            spryscale: 0,
+            sprtopscreen: 0,
             ds_y: 0,
             ds_x1: 0,
             ds_x2: 0,

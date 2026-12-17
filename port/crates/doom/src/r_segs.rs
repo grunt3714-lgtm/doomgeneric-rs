@@ -435,6 +435,17 @@ impl Engine {
         }
     }
 
+    /// Same call, but the column bytes are already in `dc_column`:
+    /// the sprite path (M4/C1) fills them from the cached patch lump
+    /// instead of resolving a texture column first.
+    pub(crate) fn colfunc_get_column_raw(&mut self) {
+        if self.detailshift == 0 {
+            self.r_draw_column();
+        } else {
+            self.r_draw_column_low();
+        }
+    }
+
     /// `R_RenderSegLoop` (r_segs.c:199-368) — doomgeneric's version,
     /// NOT vanilla's: the plane marking comes first, the wall tiers
     /// update the clips as they draw, there is no `goto texturestart`

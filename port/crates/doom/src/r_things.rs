@@ -12,6 +12,7 @@
 //! startup caller, no reentrancy.
 
 use crate::engine::Engine;
+use crate::p_setup::{FRACBITS, FRACUNIT};
 use crate::r_data::{SpriteDef, SpriteFrame};
 
 /// `R_InstallSpriteLump` rejects `frame >= 29` (r_things.c:109); C's
@@ -231,6 +232,63 @@ impl Engine {
         self.rdata.numsprites = numsprites;
         self.rdata.sprites = sprites;
     }
+}
+
+// ---------------------------------------------------------------------------
+// M4 (task 1908): the masked-draw game layer of r_things.c. C1 lands the
+// post-walk primitive `R_DrawMaskedColumn`; nothing calls it yet.
+// ---------------------------------------------------------------------------
+
+/// `R_DrawMaskedColumn` (r_things.c:343): walk a sprite patch column's
+/// posts and draw each run through the active colfunc.
+///
+/// The C holds `column_t*` pointers into the cached patch lump
+/// (`dc_source = (byte*)column + 3`, next post at `+ length + 4`); the
+/// port walks byte offsets over the cached bytes instead — same layout,
+/// no lifetimes. Out-of-bounds reads answer 0, and a post whose
+/// `topdelta == 0xff` terminates the walk exactly like C's loop condition.
+pub(crate) fn r_draw_masked_column(e: &mut Engine, lump: usize, col_ofs: usize) {
+    let data: Vec<u8> = e.wads.lump_data(lump).to_vec();
+    let mut p = col_ofs;
+    let basetexturemid = e.ds_texturemid;
+    loop {
+        let topdelta = data.get(p).copied().unwrap_or(0xff) as i8 as i32;
+        if topdelta == -1 {
+            break;
+        }
+        let length = data.get(p.wrapping_add(1)).copied().unwrap_or(0) as i32;
+        // topscreen = sprtopscreen + spryscale*topdelta (plain C multiply).
+        let topscreen = e
+            .sprtopscreen
+            .wrapping_add(e.spryscale.wrapping_mul(topdelta));
+        let bottomscreen = topscreen.wrapping_add(e.spryscale.wrapping_mul(length));
+        let mut yl = (topscreen.wrapping_add(FRACUNIT.wrapping_sub(1))) >> FRACBITS;
+        let mut yh = (bottomscreen.wrapping_sub(1)) >> FRACBITS;
+        // Clipped against the per-column clip arrays C passes as pointers
+        // (`mfloorclip[dc_x]`); the port holds the arrays in engine state.
+        if yh >= e.mfloorclip[e.ds_x as usize] {
+            yh = e.mfloorclip[e.ds_x as usize].wrapping_sub(1);
+        }
+        if yl <= e.mceilingclip[e.ds_x as usize] {
+            yl = e.mceilingclip[e.ds_x as usize].wrapping_add(1);
+        }
+        if yl <= yh {
+            // dc_source = (byte*)column + 3 — the post's data bytes. The
+            // port copies the run into dc_column (same convention as the
+            // texture-column call site, r_segs.rs colfunc_get_column).
+            let src = p.wrapping_add(3);
+            e.dc_column.clear();
+            for k in 0..length {
+                e.dc_column
+                    .push(data.get(src.wrapping_add(k as usize)).copied().unwrap_or(0));
+            }
+            e.ds_texturemid = basetexturemid.wrapping_sub((topdelta << FRACBITS) as i32);
+            e.colfunc_get_column_raw();
+        }
+        // next post: (byte*)column + length + 4.
+        p = p.wrapping_add(length as usize).wrapping_add(4);
+    }
+    e.ds_texturemid = basetexturemid;
 }
 
 #[cfg(test)]
