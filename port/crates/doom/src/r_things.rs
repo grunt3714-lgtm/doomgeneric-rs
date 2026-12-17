@@ -268,28 +268,38 @@ pub(crate) fn r_draw_masked_column_bytes(e: &mut Engine, data: &[u8], col_ofs: u
     let mut p = col_ofs;
     let basetexturemid = e.ds_texturemid;
     loop {
-        let topdelta = data.get(p).copied().unwrap_or(0xff) as i8 as i32;
-        if topdelta == -1 {
+        // C: `for (; column->topdelta != 0xff;)` — topdelta is a BYTE
+        // (v_patch.h:42), so 128..254 are POSITIVE offsets in the C's
+        // arithmetic; the port mirrors the unsigned read.
+        let topdelta_u = data.get(p).copied().unwrap_or(0xff);
+        if topdelta_u == 0xff {
             break;
         }
+        let topdelta = topdelta_u as i32;
         let length = data.get(p.wrapping_add(1)).copied().unwrap_or(0) as i32;
-        // topscreen = sprtopscreen + spryscale*topdelta (plain C multiply).
+        // topscreen = sprtopscreen + spryscale*column->topdelta (plain C
+        // int multiply; topscreen/bottomscreen are `int` in the C).
         let topscreen = e
             .sprtopscreen
             .wrapping_add(e.spryscale.wrapping_mul(topdelta));
         let bottomscreen = topscreen.wrapping_add(e.spryscale.wrapping_mul(length));
+        // C stores the clipped span in the dc_yl/dc_yh globals, which the
+        // colfunc consumes (r_draw_column reads ds_yl/ds_yh).
         let mut yl = (topscreen.wrapping_add(FRACUNIT.wrapping_sub(1))) >> FRACBITS;
         let mut yh = (bottomscreen.wrapping_sub(1)) >> FRACBITS;
         // Clipped against the per-column clip arrays C passes as pointers
-        // (`mfloorclip[dc_x]`); the port holds the arrays in engine state.
+        // (`mfloorclip[dc_x]`); the port holds the arrays in engine state
+        // and `ds_x` is the C's dc_x (set by the callers' column loops).
         if yh >= e.mfloorclip[e.ds_x as usize] {
             yh = e.mfloorclip[e.ds_x as usize].wrapping_sub(1);
         }
         if yl <= e.mceilingclip[e.ds_x as usize] {
             yl = e.mceilingclip[e.ds_x as usize].wrapping_add(1);
         }
+        e.ds_yl = yl;
+        e.ds_yh = yh;
         if yl <= yh {
-            // dc_source = (byte*)column + 3 — the post's data bytes. The
+            // dc_source = (byte *)column + 3 — the post's data bytes. The
             // port copies the run into dc_column (same convention as the
             // texture-column call site, r_segs.rs colfunc_get_column).
             let src = p.wrapping_add(3);
@@ -298,7 +308,9 @@ pub(crate) fn r_draw_masked_column_bytes(e: &mut Engine, data: &[u8], col_ofs: u
                 e.dc_column
                     .push(data.get(src.wrapping_add(k as usize)).copied().unwrap_or(0));
             }
-            e.ds_texturemid = basetexturemid.wrapping_sub((topdelta << FRACBITS) as i32);
+            // C: dc_texturemid = basetexturemid - (column->topdelta<<FRACBITS).
+            e.ds_texturemid =
+                basetexturemid.wrapping_sub((topdelta << FRACBITS) as i32);
             e.colfunc_get_column_raw();
         }
         // next post: (byte*)column + length + 4.
@@ -320,13 +332,20 @@ pub(crate) fn r_draw_masked_column_bytes(e: &mut Engine, data: &[u8], col_ofs: u
 pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32) {
     // Copy the vissprite out of the borrow (C passes a pointer; the port
     // must not hold `e` borrowed across the mutable column draws).
-    let (patch, colormap_unused, mobjflags_unused, xiscale, texturemid, startfrac, scale) = {
+    let (patch, colormap, mobjflags_unused, xiscale, texturemid, startfrac, scale) = {
         let vs = &e.rdata.vissprites[vs_idx];
         (
             vs.patch, vs.colormap, vs.mobjflags, vs.xiscale, vs.texturemid, vs.startfrac, vs.scale,
         )
     };
-    let _ = (colormap_unused, mobjflags_unused);
+    let _ = mobjflags_unused;
+    // C: dc_colormap = vis->colormap; NULL (shadow) → fuzzcolfunc, which the
+    // port does not have yet (TODO(M5)): a None colormap keeps the previous
+    // ds_colormap — a visual-only divergence on shadow draws, which the
+    // gate's frames do not exercise.
+    if let Some(cm) = colormap {
+        e.ds_colormap = cm;
+    }
     // W_CacheLumpNum(vis->patch + firstspritelump)
     let lump = (patch + e.rdata.firstspritelump) as usize;
     // dc_colormap = vis->colormap; NULL → fuzzcolfunc, MF_TRANSLATION →
@@ -351,6 +370,9 @@ pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32)
 
     let mut dc_x = x1;
     while dc_x <= x2 {
+        // C: the loop variable IS the dc_x global the masked-column walk
+        // clips against (mfloorclip[dc_x]) and the colfunc draws at.
+        e.ds_x = dc_x;
         let texturecolumn = (frac >> FRACBITS).rem_euclid(patch_width).min(patch_width - 1);
         let col_ofs = columnofs_base + texturecolumn as usize * 4;
         let col_ofs = i32::from_le_bytes(

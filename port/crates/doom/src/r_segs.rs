@@ -760,6 +760,9 @@ impl Engine {
         }
 
         for dc_x in x1..=x2 {
+            // C: the loop variable IS the dc_x global (mfloorclip[dc_x]
+            // reads and the colfunc's draw position hang off it).
+            self.ds_x = dc_x;
             self.spryscale = spryscale;
             let mtc = self
                 .openings
