@@ -684,6 +684,56 @@ impl RData {
         }
     }
 
+    /// The column's bytes the way `R_DrawMaskedColumn` consumes them
+    /// (r_things.c:407 in C: `R_GetColumn(texnum, col) - 3` — the post
+    /// start: `topdelta`@0, pixel data@+3, stride `+length+4`).
+    ///
+    /// [`Engine::r_get_column`] returns the column at the stored offset,
+    /// which is post+3 (the data start — the C stores `columnofs+3`,
+    /// r_data.c:338, and the port mirrors that on its single-patch path),
+    /// so the masked walk needs the bytes 3 earlier:
+    /// - lump path: the patch lump holds the whole post chain, so
+    ///   `lump_data[lump][ofs-3..]` is the post start — C's exact pointer
+    ///   (`ofs >= 11` always: the column table starts after the header).
+    /// - composite path: C reads the 3 bytes before the decoded run inside
+    ///   the same block allocation and then "walks" them as posts — raw
+    ///   pixels, terminating on a 0xff byte or running off the end (C's
+    ///   undefined behavior). The port runs the same walk with
+    ///   out-of-bounds reads → 0 and no panics, which is what C effectively
+    ///   does on this data. `ofs < 3` (where C would read before the
+    ///   allocation) clamps to 0. In practice masked mids are single-patch
+    ///   → lump path.
+    pub fn r_get_masked_column<'s, 'w>(
+        &'s mut self,
+        tex: i32,
+        col: i32,
+        wads: &'w mut Wads,
+    ) -> ColumnRef<'s, 'w> {
+        let ti = tex as usize;
+        // C: `col &= texturewidthmask[texnum]` (r_data.c:391).
+        let col = col & self.texturewidthmask[ti];
+        let lump = self.texturecolumnlump[ti][col as usize];
+        let ofs = self.texturecolumnofs[ti][col as usize] as usize;
+
+        if lump > 0 {
+            wads.cache_lump_num(lump as usize, PU_CACHE);
+            let start = ofs.saturating_sub(3);
+            return ColumnRef::Lump(&wads.lump_data(lump as usize)[start..]);
+        }
+        if self.texturecomposite[ti].is_none() {
+            self.r_generate_composite(tex, wads);
+        }
+        match self.texturecomposite[ti] {
+            Some(ref block) => {
+                let start = ofs.saturating_sub(3);
+                ColumnRef::Composite(&block[start..])
+            }
+            None => crate::engine::i_error(&format!(
+                "R_GetMaskedColumn: texture {tex} has no composite block"
+            )),
+        }
+    }
+
     /// `R_InitFlats` (r_data.c:637): locate the flat range and its translation
     /// table.
     fn r_init_flats(&mut self, wads: &mut Wads) {

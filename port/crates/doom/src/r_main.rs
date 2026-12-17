@@ -56,6 +56,47 @@ impl Engine {
         }
     }
 
+    /// `R_PointOnSegSide` (r_main.c:199-229): 0 = front, 1 = back of a
+    /// seg's line — the sprite-occlusion test R_DrawSprite runs per
+    /// screen column. Same shape as `R_PointOnSide` above, but the
+    /// endpoints come from the seg's two vertices (`line->v1/v2` in the
+    /// C, `Seg::v1/v2` indices into `Level::vertexes` here).
+    pub fn r_point_on_seg_side(&self, lvl: &Level, x: i32, y: i32, seg: &crate::p_setup::Seg) -> i32 {
+        let pv1 = &lvl.vertexes[seg.v1];
+        let pv2 = &lvl.vertexes[seg.v2];
+        let lx = pv1.x;
+        let ly = pv1.y;
+        let ldx = pv2.x.wrapping_sub(lx);
+        let ldy = pv2.y.wrapping_sub(ly);
+        if ldx == 0 {
+            if x <= lx {
+                return (ldy > 0) as i32;
+            }
+            return (ldy < 0) as i32;
+        }
+        if ldy == 0 {
+            if y <= ly {
+                return (ldx < 0) as i32;
+            }
+            return (ldx > 0) as i32;
+        }
+        let dx = x.wrapping_sub(lx);
+        let dy = y.wrapping_sub(ly);
+        if (ldy ^ ldx ^ dx ^ dy) & i32::MIN != 0 {
+            if (ldy ^ dx) & i32::MIN != 0 {
+                return 1;
+            }
+            return 0;
+        }
+        let left = fixed_mul(ldy >> 16, dx);
+        let right = fixed_mul(dy, ldx >> 16);
+        if right < left {
+            0
+        } else {
+            1
+        }
+    }
+
     /// `R_PointInSubsector` (r_main.c): BSP-descent to the containing subsector.
     pub fn r_point_in_subsector(&self, lvl: &Level, x: i32, y: i32) -> u32 {
         if lvl.nodes.is_empty() {
