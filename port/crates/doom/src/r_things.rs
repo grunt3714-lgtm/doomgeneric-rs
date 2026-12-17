@@ -12,7 +12,7 @@
 //! startup caller, no reentrancy.
 
 use crate::engine::Engine;
-use crate::info::{FF_FRAMEMASK, FF_FULLBRIGHT, MF_SHADOW};
+use crate::info::{FF_FRAMEMASK, FF_FULLBRIGHT, MF_SHADOW, NUMPSPRITES, PW_INVISIBILITY, STATES};
 use crate::m_fixed::{fixed_div, fixed_mul};
 use crate::p_setup::{Level, FRACBITS, FRACUNIT};
 use crate::r_bsp::{SprClip, SIL_BOTTOM, SIL_TOP};
@@ -390,6 +390,10 @@ pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32)
 /// not projected.
 const MINZ: i32 = FRACUNIT * 4;
 
+/// `BASEYCENTER` (r_things.c:41): the vertical centre of the 200-line
+/// screen in pixels; the psprites hang from it.
+const BASEYCENTER: i32 = 100;
+
 impl Engine {
     /// `R_NewVisSprite` (r_things.c:320-330): queue the next vissprite slot.
     ///
@@ -613,9 +617,8 @@ impl Engine {
     /// (segments `R_DrawSprite` did not consume), then the psprites.
     ///
     /// C's `vsprsortedhead` walk becomes [`r_sort_vis_sprites`]' returned
-    /// order (same sequence element for element). `R_DrawPlayerSprites`
-    /// is unported — the `viewangleoffset == 0` gate is kept as the TODO
-    /// marker for it.
+    /// order (same sequence element for element). The psprite pass at the
+    /// tail is [`Engine::r_draw_player_sprites`].
     pub fn r_draw_masked(&mut self, lvl: &Level) {
         let sorted = r_sort_vis_sprites(self);
         // C: if (vissprite_p > vissprites) — the queue is non-empty.
@@ -640,8 +643,176 @@ impl Engine {
         // Draw the psprites on top of everything but does not draw on side
         // views (r_things.c:975-978).
         if self.viewangleoffset == 0 {
-            // TODO(M4c): R_DrawPlayerSprites();
+            self.r_draw_player_sprites(lvl);
         }
+    }
+
+    /// `R_DrawPlayerSprites` (r_things.c:738-770): the first-person
+    /// psprites, drawn on top of everything. The C dereferences
+    /// `viewplayer->mo->subsector->sector->lightlevel` unguarded; the port
+    /// falls back to lightlevel 0 on a NULL link (documented divergence —
+    /// the C faults on the same NULLs).
+    pub fn r_draw_player_sprites(&mut self, lvl: &Level) {
+        let vp = match self.viewplayer {
+            Some(v) => v as usize,
+            None => return,
+        };
+        // lightnum = (viewplayer->mo->subsector->sector->lightlevel
+        //             >> LIGHTSEGSHIFT) + extralight   (r_things.c:744-746)
+        let lightnum = {
+            let mo = self.players[vp].mo.unwrap_or(0) as usize;
+            let ss = self.thinkers[mo].subsector.unwrap_or(0) as usize;
+            let sec = lvl.subsectors[ss].sector.unwrap_or(0);
+            (lvl.sectors[sec].lightlevel as i32 >> LIGHTSEGSHIFT) + self.extralight
+        };
+        // spritelights = scalelight[lightnum], clamped (r_things.c:748-753).
+        // C assigns the row pointer; the port copies the row (same choice
+        // as r_add_sprites' lightnum block).
+        self.spritelights = if lightnum < 0 {
+            self.scalelight[0].clone()
+        } else if lightnum >= LIGHTLEVELS {
+            self.scalelight[(LIGHTLEVELS - 1) as usize].clone()
+        } else {
+            self.scalelight[lightnum as usize].clone()
+        };
+        // mfloorclip = screenheightarray; mceilingclip = negonearray;
+        // (r_things.c:756-757) — the C assigns pointers to the sentinel
+        // arrays; the port's clip arrays are engine-owned Vecs, so copy.
+        self.mfloorclip = self
+            .rdata
+            .screenheightarray
+            .iter()
+            .map(|&v| v as i32)
+            .collect();
+        self.mceilingclip = self
+            .rdata
+            .negonearray
+            .iter()
+            .map(|&v| v as i32)
+            .collect();
+        // for (i=0, psp=viewplayer->psprites; i<NUMPSPRITES; i++,psp++)
+        //     if (psp->state) R_DrawPSprite(psp);   (r_things.c:759-767)
+        for pos in 0..NUMPSPRITES {
+            if self.players[vp].psprites[pos].state.is_some() {
+                self.r_draw_psprite(pos);
+            }
+        }
+    }
+
+    /// `R_DrawPSprite` (r_things.c:638-731): project and draw one
+    /// psprite. C builds a stack-local `avis` vissprite and calls
+    /// `R_DrawVisSprite(vis, vis->x1, vis->x2)`; the port fills a queue
+    /// slot instead — the queue is drained by the time this runs
+    /// (`R_ClearSprites` reset it at frame start), and C's
+    /// `R_NewVisSprite` hands back the shared `overflowsprite` slot when
+    /// the queue is full, so the port's "queue full → skip" is the only
+    /// divergence (unreachable at the gate's sprite counts).
+    fn r_draw_psprite(&mut self, psp_idx: usize) {
+        let vp = self.viewplayer.unwrap_or(0) as usize;
+        // Copy the psprite + player fields out before any mutation.
+        let (sx, sy, state_idx, invisibility) = {
+            let psp = &self.players[vp].psprites[psp_idx];
+            (
+                psp.sx,
+                psp.sy,
+                match psp.state {
+                    Some(s) => s as usize,
+                    None => return,
+                },
+                self.players[vp].powers[PW_INVISIBILITY as usize],
+            )
+        };
+        // sprdef/sprframe (r_things.c:657-667). The C's RANGECHECK block
+        // is compiled out; the port skips on an out-of-range index rather
+        // than faulting.
+        let (lump, flip, frame) = {
+            let st = &STATES[state_idx];
+            let frame = st.frame;
+            match self.rdata.sprites.get(st.sprite as usize) {
+                Some(sd) => match sd.spriteframes.get((frame & FF_FRAMEMASK) as usize) {
+                    Some(sf) => (sf.lump[0] as i32, sf.flip[0] != 0, frame),
+                    None => return,
+                },
+                None => return,
+            }
+        };
+        let lump_us = lump as usize;
+        let centerxfrac = self.centerxfrac;
+        let pspritescale = self.pspritescale;
+        let viewwidth = self.viewwidth;
+        let detailshift = self.detailshift;
+        let pspriteiscale = self.pspriteiscale;
+
+        // calculate edges of the shape (r_things.c:671-687)
+        let mut tx = sx.wrapping_sub(160 * FRACUNIT);
+        tx = tx.wrapping_sub(*self.rdata.spriteoffset.get(lump_us).unwrap_or(&0));
+        let x1 = (centerxfrac.wrapping_add(fixed_mul(tx, pspritescale))) >> FRACBITS;
+        // off the right side
+        if x1 > viewwidth {
+            return;
+        }
+        tx = tx.wrapping_add(*self.rdata.spritewidth.get(lump_us).unwrap_or(&0));
+        let x2 = ((centerxfrac.wrapping_add(fixed_mul(tx, pspritescale))) >> FRACBITS) - 1;
+        // off the left side
+        if x2 < 0 {
+            return;
+        }
+
+        // store information in a vissprite (r_things.c:689-706)
+        let vx1 = if x1 < 0 { 0 } else { x1 };
+        let vx2 = if x2 >= viewwidth { viewwidth - 1 } else { x2 };
+        let texturemid = (BASEYCENTER << FRACBITS)
+            .wrapping_add(FRACUNIT / 2)
+            .wrapping_sub(
+                sy.wrapping_sub(*self.rdata.spritetopoffset.get(lump_us).unwrap_or(&0)),
+            );
+        let scale = pspritescale.wrapping_shl(detailshift as u32);
+        let (xiscale, mut startfrac) = if flip {
+            (
+                pspriteiscale.wrapping_neg(),
+                *self.rdata.spritewidth.get(lump_us).unwrap_or(&0) - 1,
+            )
+        } else {
+            (pspriteiscale, 0)
+        };
+        if vx1 > x1 {
+            startfrac = startfrac.wrapping_add(xiscale.wrapping_mul(vx1 - x1));
+        }
+
+        // colormap choice (r_things.c:708-727) — the port keeps C's
+        // `lighttable_t*` in the offset space [`Vissprite::colormap`]
+        // already uses: fixedcolormap as stored, `colormaps` base = 0,
+        // spritelights row entries as stored.
+        let colormap = if invisibility > 4 * 32 || invisibility & 8 != 0 {
+            // shadow draw: C's NULL — see r_draw_vis_sprite's note
+            None
+        } else if let Some(fc) = self.fixedcolormap {
+            // fixed color
+            Some(fc)
+        } else if frame & FF_FULLBRIGHT != 0 {
+            // full bright: the colormaps base
+            Some(0)
+        } else {
+            // local light: the row's near end (nearest scale)
+            Some(*self.spritelights.get(MAXLIGHTSCALE as usize - 1).unwrap_or(&0))
+        };
+
+        let Some(slot) = self.r_new_vis_sprite() else {
+            return;
+        };
+        {
+            let vis = &mut self.rdata.vissprites[slot];
+            vis.mobjflags = 0;
+            vis.texturemid = texturemid;
+            vis.x1 = vx1;
+            vis.x2 = vx2;
+            vis.scale = scale;
+            vis.xiscale = xiscale;
+            vis.startfrac = startfrac;
+            vis.patch = lump;
+            vis.colormap = colormap;
+        }
+        r_draw_vis_sprite(self, slot, vx1, vx2);
     }
 }
 

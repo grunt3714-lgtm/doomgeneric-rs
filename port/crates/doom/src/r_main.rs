@@ -296,7 +296,11 @@ impl Engine {
         // thing clipping (r_main.c:721-723): C fills
         // screenheightarray[i] = viewheight and hands out pointers to it;
         // the port's SprClip enum carries the same information as a tag
-        // (M1), so the array has no analogue.
+        // (M1), but R_DrawPlayerSprites (r_things.c:756) assigns the array
+        // to mfloorclip, so it must hold C's value.
+        for slot in self.rdata.screenheightarray.iter_mut() {
+            *slot = self.viewheight as i16;
+        }
 
         // planes (r_main.c:725-737)
         self.r_planes_alloc_once();
