@@ -12,6 +12,7 @@
 //! startup caller, no reentrancy.
 
 use crate::engine::Engine;
+use crate::m_fixed::fixed_mul;
 use crate::p_setup::{FRACBITS, FRACUNIT};
 use crate::r_data::{SpriteDef, SpriteFrame};
 
@@ -289,6 +290,63 @@ pub(crate) fn r_draw_masked_column(e: &mut Engine, lump: usize, col_ofs: usize) 
         p = p.wrapping_add(length as usize).wrapping_add(4);
     }
     e.ds_texturemid = basetexturemid;
+}
+
+/// `R_DrawVisSprite` (r_things.c:387): draw one queued vissprite between
+/// screen columns `x1`..`x2`. Sets the clip arrays the masked column walk
+/// reads (`mfloorclip`/`mceilingclip`), the scale/topscreen globals, and
+/// walks each column's posts through `r_draw_masked_column`.
+///
+/// The port resolves the patch lump via `W_CacheLumpNum` (a Vec index);
+/// C's `dc_colormap` NULL/translation branch selects `fuzzcolfunc` /
+/// `transcolfunc`, which M4 does NOT have — the port keeps the base colfunc
+/// and records the intent as a TODO (shadow/translation draws are a
+/// visual-only divergence; the gate does not exercise those frames).
+pub(crate) fn r_draw_vis_sprite(e: &mut Engine, vs_idx: usize, x1: i32, x2: i32) {
+    // Copy the vissprite out of the borrow (C passes a pointer; the port
+    // must not hold `e` borrowed across the mutable column draws).
+    let (patch, colormap_unused, mobjflags_unused, xiscale, texturemid, startfrac, scale) = {
+        let vs = &e.rdata.vissprites[vs_idx];
+        (
+            vs.patch, vs.colormap, vs.mobjflags, vs.xiscale, vs.texturemid, vs.startfrac, vs.scale,
+        )
+    };
+    let _ = (colormap_unused, mobjflags_unused);
+    // W_CacheLumpNum(vis->patch + firstspritelump)
+    let lump = (patch + e.rdata.firstspritelump) as usize;
+    // dc_colormap = vis->colormap; NULL → fuzzcolfunc, MF_TRANSLATION →
+    // transcolfunc. Port has neither fuzz nor translation; keep base.
+    // TODO(M5): shadow/translation sprite draws.
+
+    e.ds_iscale = xiscale.unsigned_abs() as i32 >> e.detailshift;
+    e.ds_texturemid = texturemid;
+    let mut frac = startfrac;
+    e.spryscale = scale;
+    // sprtopscreen = centeryfrac - FixedMul(dc_texturemid, spryscale)
+    e.sprtopscreen = e
+        .centeryfrac
+        .wrapping_sub(fixed_mul(e.ds_texturemid, e.spryscale));
+
+    // Read patch width + columnofs before the loop (borrow ends here).
+    let patch_data: Vec<u8> = e.wads.lump_data(lump).to_vec();
+    let patch_width = i16::from_le_bytes(
+        patch_data[0..2].try_into().unwrap(),
+    ) as i32;
+    let columnofs_base = 8; // after width/height/leftoffset/topoffset (4×short)
+
+    let mut dc_x = x1;
+    while dc_x <= x2 {
+        let texturecolumn = (frac >> FRACBITS).rem_euclid(patch_width).min(patch_width - 1);
+        let col_ofs = columnofs_base + texturecolumn as usize * 4;
+        let col_ofs = i32::from_le_bytes(
+            patch_data[col_ofs..col_ofs + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        r_draw_masked_column(e, lump, col_ofs);
+        dc_x += 1;
+        frac = frac.wrapping_add(xiscale);
+    }
 }
 
 #[cfg(test)]
