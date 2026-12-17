@@ -299,7 +299,7 @@ impl Engine {
         let sineb = finesine((angleb >> 19) as i32);
         let num = fixed_mul(self.projection, sineb) << self.detailshift;
         let den = fixed_mul(self.rw_distance, sinea);
-        let scale;
+        let mut scale;
         if den > num >> 16 {
             scale = fixed_div(num, den);
             if scale > 64 * FRACUNIT {

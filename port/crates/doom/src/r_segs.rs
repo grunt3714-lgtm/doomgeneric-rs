@@ -207,7 +207,9 @@ impl Engine {
             self.worldlow = bs_floor.wrapping_sub(self.viewz);
 
             // Hack to allow height changes in outdoor areas.
-            if fs_ceilpic == self.skyflatnum && bs_ceilpic == self.skyflatnum {
+            if i32::from(fs_ceilpic) == self.skyflatnum
+                && i32::from(bs_ceilpic) == self.skyflatnum
+            {
                 self.worldtop = self.worldhigh;
             }
 
@@ -298,7 +300,7 @@ impl Engine {
             // Above view plane.
             self.markfloor = false;
         }
-        if fs_ceil <= self.viewz && fs_ceilpic != self.skyflatnum {
+        if fs_ceil <= self.viewz && i32::from(fs_ceilpic) != self.skyflatnum {
             // Below view plane.
             self.markceiling = false;
         }
