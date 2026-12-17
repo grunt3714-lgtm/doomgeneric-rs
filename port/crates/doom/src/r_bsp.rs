@@ -268,7 +268,7 @@ impl Engine {
         let (v1, v2) = (seg.v1, seg.v2);
         let angle1 = self.r_point_to_angle(lvl.vertexes[v1].x, lvl.vertexes[v1].y);
         let angle2 = self.r_point_to_angle(lvl.vertexes[v2].x, lvl.vertexes[v2].y);
-        let mut span = angle1.wrapping_sub(angle2);
+        let span = angle1.wrapping_sub(angle2);
         if span >= ANG180 {
             return;
         }
@@ -344,8 +344,8 @@ impl Engine {
     /// `R_CheckBBox` (r_bsp.c:376-484): could the bbox be in the viewing
     /// frustrum? Read-only — scans the solid-clip list, mutates nothing.
     pub fn r_check_bbox(&self, bspcoord: [i32; 4]) -> bool {
-        let mut boxx;
-        let mut boxy;
+        let boxx;
+        let boxy;
 
         if self.viewx <= bspcoord[BOXLEFT] {
             boxx = 0;
